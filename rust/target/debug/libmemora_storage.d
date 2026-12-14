@@ -1,0 +1,1 @@
+C:\Users\sa595\Desktop\MEMORA\rust\target\debug\libmemora_storage.rlib: C:\Users\sa595\Desktop\MEMORA\rust\memora-storage\build.rs C:\Users\sa595\Desktop\MEMORA\rust\memora-storage\src\lib.rs C:\Users\sa595\Desktop\MEMORA\rust\memora-storage\src\port.rs

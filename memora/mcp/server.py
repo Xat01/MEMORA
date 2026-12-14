@@ -279,8 +279,8 @@ def create_server(memory_manager: Optional["MemoryManager"] = None) -> MemoraMCP
 # CLI Entry Point
 # =========================================================================
 
-async def main():
-    """Main entry point for running the MCP server."""
+async def _async_main():
+    """Async main entry point for running the MCP server."""
     import sys
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(line_buffering=True)
@@ -303,6 +303,11 @@ async def main():
         await server.run_stdio()
 
 
-if __name__ == "__main__":
+def main():
+    """Sync entry point for console scripts (e.g. memora-server.exe)."""
     import asyncio
-    asyncio.run(main())
+    asyncio.run(_async_main())
+
+
+if __name__ == "__main__":
+    main()

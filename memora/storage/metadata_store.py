@@ -80,7 +80,7 @@ class MetadataStore:
                     size INTEGER NOT NULL,
                     frontmatter_hash TEXT NOT NULL,
                     content_hash TEXT NOT NULL,
-                    indexed_at INTEGER NOT_NULL,
+                    indexed_at INTEGER NOT NULL,
                     status TEXT NOT NULL DEFAULT 'indexed'
                         CHECK (status IN ('indexed', 'modified', 'deleted'))
                 );
@@ -281,6 +281,9 @@ class MetadataStore:
 
         Returns list of dicts with: chunk_id, content, heading_path, file_path, rank
         """
+        safe_query = _escape_fts5_query(query)
+        if not safe_query:
+            return []
         with self._conn() as conn:
             rows = conn.execute("""
                 SELECT chunk_id, content, heading_path, file_path,
@@ -289,7 +292,7 @@ class MetadataStore:
                 WHERE chunks_fts MATCH ?
                 ORDER BY rank
                 LIMIT ?
-            """, (query, k)).fetchall()
+            """, (safe_query, k)).fetchall()
             return [dict(row) for row in rows]
 
     def keyword_search_with_filters(self, query: str, k: int = 10,
@@ -335,6 +338,25 @@ class MetadataStore:
 # =========================================================================
 # Utility Functions
 # =========================================================================
+
+def _escape_fts5_query(query: str) -> str:
+    """Escape FTS5 special characters to prevent syntax errors.
+
+    FTS5 treats these as operators: " * - : ^ ( ) & | < > /
+    Passing raw user input to MATCH can cause syntax errors or
+    unexpected column references (e.g. "Capture" treated as column name).
+    """
+    if not query or not query.strip():
+        return ""
+    # Escape double quotes (FTS5 escape: double them)
+    escaped = query.replace('"', '""')
+    # Replace FTS5 operator characters with spaces to prevent syntax errors
+    for ch in ['*', '-', ':', '^', '(', ')', '&', '|', '<', '>', '/', '\\']:
+        escaped = escaped.replace(ch, ' ')
+    # Collapse whitespace
+    escaped = ' '.join(escaped.split())
+    return escaped
+
 
 def compute_hash(content: str) -> str:
     """Compute SHA256 hash of content."""

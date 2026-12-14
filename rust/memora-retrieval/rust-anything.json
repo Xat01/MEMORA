@@ -1,0 +1,186 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "C:\\Users\\sa595\\Desktop\\MEMORA",
+  "unit": "memora/retrieval/",
+  "language": "python",
+  "kind": "pyo3",
+  "crate_name": "memora-retrieval",
+  "exports": [
+    {
+      "name": "SearchResult",
+      "file": "memora/retrieval/hybrid_search.py",
+      "line": 15,
+      "params": [],
+      "returns": "SearchResult",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": true
+    },
+    {
+      "name": "HybridSearch.__init__",
+      "file": "memora/retrieval/hybrid_search.py",
+      "line": 60,
+      "params": [
+        {
+          "name": "keyword_search",
+          "ts_type": "KeywordSearch",
+          "optional": true,
+          "rest": false
+        },
+        {
+          "name": "vector_search",
+          "ts_type": "VectorSearch",
+          "optional": true,
+          "rest": false
+        },
+        {
+          "name": "rrf_k",
+          "ts_type": "int",
+          "optional": true,
+          "rest": false
+        }
+      ],
+      "returns": "HybridSearch",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    },
+    {
+      "name": "HybridSearch.search",
+      "file": "memora/retrieval/hybrid_search.py",
+      "line": 68,
+      "params": [
+        {
+          "name": "query",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false
+        },
+        {
+          "name": "k",
+          "ts_type": "int",
+          "optional": true,
+          "rest": false
+        },
+        {
+          "name": "mode",
+          "ts_type": "string",
+          "optional": true,
+          "rest": false
+        },
+        {
+          "name": "file_paths",
+          "ts_type": "string[]",
+          "optional": true,
+          "rest": false
+        },
+        {
+          "name": "tags",
+          "ts_type": "string[]",
+          "optional": true,
+          "rest": false
+        }
+      ],
+      "returns": "SearchResult[]",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    },
+    {
+      "name": "HybridSearch.search_with_context",
+      "file": "memora/retrieval/hybrid_search.py",
+      "line": 209,
+      "params": [
+        {
+          "name": "query",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false
+        },
+        {
+          "name": "k",
+          "ts_type": "int",
+          "optional": true,
+          "rest": false
+        },
+        {
+          "name": "mode",
+          "ts_type": "string",
+          "optional": true,
+          "rest": false
+        },
+        {
+          "name": "context_chars",
+          "ts_type": "int",
+          "optional": true,
+          "rest": false
+        }
+      ],
+      "returns": "SearchResult[]",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    },
+    {
+      "name": "HybridSearch.get_chunk_by_id",
+      "file": "memora/retrieval/hybrid_search.py",
+      "line": 220,
+      "params": [
+        {
+          "name": "chunk_id",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "SearchResult | null",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    }
+  ],
+  "classes": [
+    {
+      "name": "SearchResult",
+      "file": "memora/retrieval/hybrid_search.py",
+      "line": 15,
+      "reason": "dataclass with public fields: chunk_id, content, file_path, chunk_index, heading_path, tags, keyword_rank, keyword_score, vector_rank, vector_score, rrf_score, source"
+    },
+    {
+      "name": "HybridSearch",
+      "file": "memora/retrieval/hybrid_search.py",
+      "line": 49,
+      "reason": "public class with methods: __init__, search, search_with_context, get_chunk_by_id"
+    },
+    {
+      "name": "KeywordResult",
+      "file": "memora/retrieval/keyword_search.py",
+      "line": 14,
+      "reason": "dataclass with public fields: chunk_id, content, heading_path, file_path, rank, score"
+    },
+    {
+      "name": "KeywordSearch",
+      "file": "memora/retrieval/keyword_search.py",
+      "line": 25,
+      "reason": "public class with methods: __init__, search, search_with_context"
+    },
+    {
+      "name": "VectorResult",
+      "file": "memora/retrieval/vector_search.py",
+      "line": 16,
+      "reason": "dataclass with public fields: chunk_id, content, file_path, chunk_index, heading_path, tags, distance, similarity, score"
+    },
+    {
+      "name": "VectorSearch",
+      "file": "memora/retrieval/vector_search.py",
+      "line": 30,
+      "reason": "public class with methods: __init__, search, search_by_embedding, get_similar_chunks"
+    }
+  ],
+  "js_only": []
+}

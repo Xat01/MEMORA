@@ -33,6 +33,11 @@ def _coerce_path(v: Any) -> Optional[Path]:
         return None
     if isinstance(v, str):
         v = v.strip()
+        # Strip surrounding quotes (common when .env is written by launcher scripts)
+        if len(v) >= 2 and v[0] == '"' and v[-1] == '"':
+            v = v[1:-1]
+        if len(v) >= 2 and v[0] == "'" and v[-1] == "'":
+            v = v[1:-1]
         if not v:
             return None
         return Path(v)
@@ -43,16 +48,18 @@ def _coerce_path(v: Any) -> Optional[Path]:
 
 def find_project_root(start: Optional[Path] = None) -> Path:
     """Find the MEMORA project root by locating .env or pyproject.toml.
-    
-    Checks upwards from the given path (or current working directory).
-    If no project root is found, falls back to current working directory.
+
+    Checks upwards from the given path (or the directory containing this
+    module, so it works regardless of the process working directory).
+    If no project root is found, falls back to the module's directory.
     """
-    current = (start or Path.cwd()).resolve()
+    default_start = Path(__file__).resolve().parent.parent
+    current = (start or default_start).resolve()
     while current != current.parent:
         if (current / ".env").exists() or (current / "pyproject.toml").exists():
             return current
         current = current.parent
-    return Path.cwd().resolve()
+    return default_start.resolve()
 
 
 def resolve_path(path: Path, base: Path) -> Path:
@@ -81,7 +88,7 @@ def discover_obsidian_vaults(search_paths: Optional[List[Path]] = None,
         # Common locations
         home = Path.home()
         for loc in [
-            Path.cwd(),
+            home,
             home / "Documents",
             home / "Obsidian",
             home / "vaults",
