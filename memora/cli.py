@@ -276,6 +276,8 @@ def search(
     mode: str = typer.Option("hybrid", "--mode", "-m", help="Search mode: hybrid, vector, keyword"),
     file: str = typer.Option(None, "--file", help="Filter by file path"),
     tag: str = typer.Option(None, "--tag", help="Filter by tag"),
+    lens: str = typer.Option(None, "--lens", help="Search lens: all, code-review, research, journaling, decision-log"),
+    rerank: str = typer.Option(None, "--rerank", help="Reranker: lexical, cross-encoder, none"),
     show_metadata: bool = typer.Option(False, "--meta", help="Show metadata"),
 ):
     """Search indexed knowledge using hybrid (keyword + vector) search."""
@@ -318,8 +320,14 @@ def search(
         console=console,
     ) as progress:
         task = progress.add_task("Searching...", total=None)
-        results = hybrid_search.search(query, k=k, mode=mode, file_paths=file_paths, tags=tags)
+        results = hybrid_search.search(query, k=k, mode=mode, file_paths=file_paths,
+                                       tags=tags, lens=lens, rerank=rerank)
         progress.update(task, completed=True)
+
+    if lens:
+        console.print(f"[dim]Lens: {lens}[/dim]")
+    if rerank:
+        console.print(f"[dim]Reranker: {rerank}[/dim]")
 
     if not results:
         console.print("[yellow]No results found[/yellow]")
@@ -474,6 +482,69 @@ def mcp():
     else:
         # stdio — no console output (it would corrupt the protocol)
         asyncio.run(server.run_stdio())
+
+
+@app.command()
+def contradictions(
+    max_pairs: int = typer.Option(20, "--max", help="Maximum contradictions to show"),
+    json_output: bool = typer.Option(False, "--json", help="Output as JSON"),
+):
+    """Scan the vault for notes that likely contradict each other."""
+    import json as _json
+    from memora.config import get_config
+    from memora.storage.metadata_store import MetadataStore
+    from memora.retrieval.keyword_search import KeywordSearch
+    from memora.memory.contradiction import ContradictionDetector
+
+    config = get_config_or_exit()
+    metadata_store = MetadataStore(db_path=config.sqlite_path)
+    keyword_search = KeywordSearch(metadata_store=metadata_store)
+
+    vector_search = None
+    if not config.embeddings_disabled:
+        try:
+            from memora.storage.vector_store import VectorStore
+            from memora.retrieval.vector_search import VectorSearch
+            vector_store = VectorStore(persist_path=str(config.chroma_path))
+            embedding_provider = _get_embedding_provider(config)
+            vector_search = VectorSearch(vector_store=vector_store,
+                                         embedding_provider=embedding_provider)
+        except Exception:
+            vector_search = None
+
+    detector = ContradictionDetector(vector_search=vector_search,
+                                     keyword_search=keyword_search)
+
+    with Progress(
+        SpinnerColumn(),
+        TextColumn("[progress.description]{task.description}"),
+        console=console,
+    ) as progress:
+        task = progress.add_task("Scanning for contradictions...", total=None)
+        pairs = detector.detect()
+        progress.update(task, completed=True)
+
+    pairs = pairs[:max_pairs]
+
+    if json_output:
+        console.print(_json.dumps([p.to_dict() for p in pairs], indent=2))
+        return
+
+    if not pairs:
+        console.print("[green]No contradictions detected.[/green]")
+        return
+
+    console.print(f"[bold yellow]Found {len(pairs)} potential contradiction(s):[/bold yellow]\n")
+    for i, p in enumerate(pairs, 1):
+        console.print(f"[bold]#{i}[/bold] [dim]confidence: {p.confidence:.0%}[/dim]"
+                      + (f"  [dim]sim: {p.similarity:.2f}[/dim]" if p.similarity else ""))
+        console.print(f"  [cyan]A[/cyan] [dim]{p.file_path_a}[/dim]")
+        snippet_a = (p.content_a or "")[:150].replace("\n", " ")
+        console.print(f"     {snippet_a}...")
+        console.print(f"  [magenta]B[/magenta] [dim]{p.file_path_b}[/dim]")
+        snippet_b = (p.content_b or "")[:150].replace("\n", " ")
+        console.print(f"     {snippet_b}...")
+        console.print(f"  [yellow]signals:[/yellow] {', '.join(p.signals)}\n")
 
 
 @app.command()

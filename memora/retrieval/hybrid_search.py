@@ -9,6 +9,8 @@ from typing import Optional, List, Dict, Any
 
 from memora.retrieval.keyword_search import KeywordSearch, KeywordResult
 from memora.retrieval.vector_search import VectorSearch, VectorResult
+from memora.retrieval.lenses import Lens, LENSES, get_lens, list_lenses  # noqa: F401
+from memora.retrieval.reranker import LexicalReranker, get_reranker  # noqa: F401
 from memora.config import get_config
 
 
@@ -76,7 +78,9 @@ class HybridSearch:
     def search(self, query: str, k: int = 10,
                mode: str = "hybrid",
                file_paths: Optional[List[str]] = None,
-               tags: Optional[List[str]] = None) -> List[SearchResult]:
+               tags: Optional[List[str]] = None,
+               lens: Optional[str] = None,
+               rerank: Optional[str] = None) -> List[SearchResult]:
         """
         Perform hybrid search.
 
@@ -86,6 +90,8 @@ class HybridSearch:
             mode: "hybrid" (default), "keyword", or "vector"
             file_paths: Optional file path filter
             tags: Optional tag filter
+            lens: Optional lens name to filter/boost results (see lenses.py)
+            rerank: Optional reranker: "lexical", "cross-encoder", or "none"
 
         Returns:
             List of SearchResult sorted by combined score
@@ -96,14 +102,23 @@ class HybridSearch:
 
         if not self.vector_available and mode != "keyword":
             # Graceful degradation: BM25-only fallback
-            return self._keyword_only(query, k, file_paths)
-
-        if mode == "keyword":
-            return self._keyword_only(query, k, file_paths)
+            results = self._keyword_only(query, k * 2, file_paths)
+        elif mode == "keyword":
+            results = self._keyword_only(query, k, file_paths)
         elif mode == "vector":
-            return self._vector_only(query, k, file_paths, tags)
+            results = self._vector_only(query, k, file_paths, tags)
         else:
-            return self._hybrid(query, k, file_paths, tags)
+            results = self._hybrid(query, k, file_paths, tags)
+
+        # Post-processing pipeline: rerank -> lens
+        reranker = get_reranker(rerank)
+        if reranker is not None:
+            results = reranker.rerank(query, results)
+
+        lens_obj = get_lens(lens)
+        results = lens_obj.apply(results)
+
+        return results[:k]
 
     def _keyword_only(self, query: str, k: int,
                       file_paths: Optional[List[str]]) -> List[SearchResult]:

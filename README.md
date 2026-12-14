@@ -18,6 +18,9 @@ MEMORA is an open-source, model-independent memory infrastructure that enables A
   - **Self-hosted inference** (vLLM, LiteLLM, text-embeddings-inference, LM Studio).
   - **Custom providers** via Python subclassing.
 - **Embedding-Free Mode** - Set `EMBEDDING_PROVIDER=none` to run with zero ML dependencies: pure BM25 keyword search via SQLite FTS5. Works on any machine - no Ollama, no GPU, no API keys. Perfect for Raspberry Pi, CI, or minimal setups.
+- **Memory Lenses** - Pre-configured search views (`--lens research`, `--lens code-review`, `--lens journaling`, `--lens decision-log`) that filter by tags, boost relevant categories, and re-weight keyword vs semantic scores. One vault, multiple personalities.
+- **Contradiction Detection** - `memora contradictions` scans your vault for notes that likely conflict (negation flips, opposing terms, numeric mismatches) and surfaces them with confidence scores. Works in both embedding and keyword-only modes.
+- **Query-Aware Reranking** - Optional `--rerank lexical` boosts results whose content actually matches your query terms (exact, early-position, and phrase matches). Zero dependencies; optional neural cross-encoder used automatically if `sentence-transformers` is installed.
 - **Incremental Indexing** - Fast hashing detects added, modified, and deleted notes; only processes what changed.
 - **Model Context Protocol (MCP)** — Exposes memory tools directly to Claude Desktop, Cursor, Antigravity, and any MCP client.
 - **Security First** — Path traversal protection, zero external telemetry, local-first by design.
@@ -218,6 +221,9 @@ Restart Claude Desktop, and the hammer icon will immediately turn green with all
 | `memora ingest` | Ingest vault (incremental by default) |
 | `memora ingest --full` | Full re-index (rebuilds entire database) |
 | `memora search "query"` | Search knowledge using hybrid retrieval |
+| `memora search "q" --lens research` | Search through a lens (code-review, research, journaling, decision-log) |
+| `memora search "q" --rerank lexical` | Re-rank results by query-term relevance |
+| `memora contradictions` | Find notes that likely contradict each other |
 | `memora check-provider` | Verify connection to configured embedding provider |
 | `memora pull-model` | Download embedding model in Ollama |
 | `memora mcp` | Start MCP server (stdio transport for AI clients) |
