@@ -3,6 +3,7 @@ MEMORA Command-Line Interface
 """
 
 import sys
+import time
 from pathlib import Path
 import typer
 from rich.console import Console
@@ -640,6 +641,72 @@ def graph(
     if open_browser:
         webbrowser.open(f"file://{out_path}")
         console.print("[bold]Opened in browser.[/bold]")
+
+
+@app.command()
+def supersede(
+    new_file: str = typer.Argument(..., help="The current/new note (vault-relative path or basename)"),
+    old_file: str = typer.Argument(..., help="The outdated note it replaces"),
+    reason: str = typer.Option(None, "--reason", "-r", help="Why the old note was replaced"),
+    list_all: bool = typer.Option(False, "--list", help="List all supersession links instead"),
+    undo: bool = typer.Option(False, "--undo", help="Remove the new->old supersession link"),
+):
+    """Mark a note as replacing another (temporal memory lineage).
+
+    Superseded notes are demoted in search results and annotated with
+    'superseded by' lineage, so queries return current truth first.
+    """
+    from memora.config import get_config
+    from memora.storage.metadata_store import MetadataStore
+
+    config = get_config_or_exit()
+    store = MetadataStore(db_path=config.sqlite_path)
+
+    if list_all:
+        rows = store.get_supersessions()
+        if not rows:
+            console.print("[yellow]No supersession links recorded.[/yellow]")
+            return
+        table = Table(title="Supersession lineage (newest first)")
+        table.add_column("Superseded (old)", style="red")
+        table.add_column("Replaced by (new)", style="green")
+        table.add_column("When", style="dim")
+        table.add_column("Reason")
+        for r in rows:
+            when = time.strftime("%Y-%m-%d %H:%M", time.localtime(r["created_at"] / 1000))
+            table.add_row(r["old_path"], r["new_path"], when, r["reason"] or "")
+        console.print(table)
+        return
+
+    def _resolve(name: str) -> str:
+        """Accept full paths or just basenames."""
+        if store.get_file(name):
+            return name
+        matches = [f.path for f in store.get_all_files()
+                   if f.path.replace("\\", "/").endswith("/" + name) or f.path == name]
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            console.print(f"[red]Ambiguous '{name}':[/red] " + ", ".join(matches))
+            sys.exit(1)
+        console.print(f"[red]File not found in index:[/red] {name}")
+        sys.exit(1)
+
+    new_path, old_path = _resolve(new_file), _resolve(old_file)
+
+    if undo:
+        if store.remove_supersession(new_path, old_path):
+            console.print(f"[green]Removed:[/green] {old_path} no longer superseded by {new_path}")
+        else:
+            console.print("[yellow]No such supersession link.[/yellow]")
+        return
+
+    if store.add_supersession(new_path, old_path, reason=reason):
+        console.print(f"[green]Recorded:[/green] {old_path}")
+        console.print(f"  superseded by {new_path}" + (f" — {reason}" if reason else ""))
+        console.print("[dim]Search results from the old note will now be demoted and annotated.[/dim]")
+    else:
+        console.print("[yellow]Supersession link already exists (or self-reference).[/yellow]")
 
 
 @app.command()

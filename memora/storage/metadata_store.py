@@ -120,6 +120,22 @@ class MetadataStore:
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL
                 );
+
+                -- Supersession lineage: which note/file replaces which.
+                -- Temporal memory primitive: queries can then prefer current
+                -- truth and expose lineage ("superseded by X on <date>").
+                CREATE TABLE IF NOT EXISTS supersessions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    new_path TEXT NOT NULL,
+                    old_path TEXT NOT NULL,
+                    reason TEXT,
+                    created_at INTEGER NOT NULL,
+                    UNIQUE (new_path, old_path)
+                );
+                CREATE INDEX IF NOT EXISTS idx_supersessions_old
+                    ON supersessions(old_path);
+                CREATE INDEX IF NOT EXISTS idx_supersessions_new
+                    ON supersessions(new_path);
             """)
 
     @contextmanager
@@ -308,6 +324,92 @@ class MetadataStore:
                 LIMIT ?
             """, (limit,)).fetchall()
             return [dict(row) for row in rows]
+
+    # =========================================================================
+    # Supersession Lineage (temporal memory)
+    # =========================================================================
+
+    def add_supersession(self, new_path: str, old_path: str,
+                         reason: Optional[str] = None) -> bool:
+        """
+        Record that `new_path` replaces `old_path`.
+
+        Returns False (no-op) on a self-reference or duplicate.
+        """
+        if new_path == old_path:
+            return False
+        with self._conn() as conn:
+            try:
+                conn.execute("""
+                    INSERT INTO supersessions (new_path, old_path, reason, created_at)
+                    VALUES (?, ?, ?, ?)
+                """, (new_path, old_path, reason, int(time.time() * 1000)))
+                return True
+            except sqlite3.IntegrityError:
+                return False
+
+    def get_supersessions(self) -> list[dict]:
+        """All supersession records (newest first)."""
+        with self._conn() as conn:
+            rows = conn.execute("""
+                SELECT new_path, old_path, reason, created_at
+                FROM supersessions ORDER BY created_at DESC
+            """).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_superseded_by(self, path: str) -> list[dict]:
+        """Records where `path` was replaced (newest first)."""
+        with self._conn() as conn:
+            rows = conn.execute("""
+                SELECT new_path, old_path, reason, created_at
+                FROM supersessions WHERE old_path = ?
+                ORDER BY created_at DESC
+            """, (path,)).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_supersedes(self, path: str) -> list[dict]:
+        """Records where `path` replaced something (newest first)."""
+        with self._conn() as conn:
+            rows = conn.execute("""
+                SELECT new_path, old_path, reason, created_at
+                FROM supersessions WHERE new_path = ?
+                ORDER BY created_at DESC
+            """, (path,)).fetchall()
+            return [dict(r) for r in rows]
+
+    def is_superseded(self, path: str) -> bool:
+        """True if any *indexed* (non-deleted) file currently replaces `path`."""
+        with self._conn() as conn:
+            row = conn.execute("""
+                SELECT 1 FROM supersessions s
+                JOIN files f ON f.path = s.new_path AND f.status != 'deleted'
+                WHERE s.old_path = ?
+                LIMIT 1
+            """, (path,)).fetchone()
+            return row is not None
+
+    def remove_supersession(self, new_path: str, old_path: str) -> bool:
+        """Delete a supersession link (undo)."""
+        with self._conn() as conn:
+            cur = conn.execute(
+                "DELETE FROM supersessions WHERE new_path = ? AND old_path = ?",
+                (new_path, old_path))
+            return cur.rowcount > 0
+
+    def superseded_file_map(self) -> dict[str, list[str]]:
+        """
+        Map of old_path -> [new_path, ...] considering only replacements whose
+        new file is still indexed (non-deleted). Used to rank search results.
+        """
+        with self._conn() as conn:
+            rows = conn.execute("""
+                SELECT old_path, new_path FROM supersessions s
+                JOIN files f ON f.path = s.new_path AND f.status != 'deleted'
+            """).fetchall()
+        out: dict[str, list[str]] = {}
+        for r in rows:
+            out.setdefault(r["old_path"], []).append(r["new_path"])
+        return out
 
     def keyword_search_with_filters(self, query: str, k: int = 10,
                                     file_paths: Optional[list[str]] = None,

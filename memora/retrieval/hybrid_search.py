@@ -29,6 +29,12 @@ class SearchResult:
     vector_score: Optional[float] = None     # Cosine similarity
     rrf_score: float = 0.0                   # Combined RRF score
     source: str = "hybrid"                   # "keyword", "vector", or "hybrid"
+    superseded_by: Optional[List[str]] = None  # Files that replace this one (temporal lineage)
+
+    @property
+    def is_current(self) -> bool:
+        """True when no indexed file supersedes this result's file."""
+        return not self.superseded_by
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary for serialization."""
@@ -45,6 +51,7 @@ class SearchResult:
             "vector_score": self.vector_score,
             "rrf_score": self.rrf_score,
             "source": self.source,
+            "superseded_by": self.superseded_by,
         }
 
 
@@ -80,7 +87,8 @@ class HybridSearch:
                file_paths: Optional[List[str]] = None,
                tags: Optional[List[str]] = None,
                lens: Optional[str] = None,
-               rerank: Optional[str] = None) -> List[SearchResult]:
+               rerank: Optional[str] = None,
+               respect_supersession: bool = True) -> List[SearchResult]:
         """
         Perform hybrid search.
 
@@ -92,6 +100,8 @@ class HybridSearch:
             tags: Optional tag filter
             lens: Optional lens name to filter/boost results (see lenses.py)
             rerank: Optional reranker: "lexical", "cross-encoder", or "none"
+            respect_supersession: When True (default), results from files that
+                have been superseded are demoted and annotated with lineage.
 
         Returns:
             List of SearchResult sorted by combined score
@@ -110,7 +120,10 @@ class HybridSearch:
         else:
             results = self._hybrid(query, k, file_paths, tags)
 
-        # Post-processing pipeline: rerank -> lens
+        # Post-processing pipeline: supersession -> rerank -> lens
+        if respect_supersession:
+            self._apply_supersession(results)
+
         reranker = get_reranker(rerank)
         if reranker is not None:
             results = reranker.rerank(query, results)
@@ -118,7 +131,27 @@ class HybridSearch:
         lens_obj = get_lens(lens)
         results = lens_obj.apply(results)
 
+        # Superseded results sink below current truth at equal scores
+        results.sort(key=lambda r: (r.is_current, r.rrf_score), reverse=True)
+
         return results[:k]
+
+    def _apply_supersession(self, results: List[SearchResult]) -> None:
+        """Annotate + demote results whose file has been superseded."""
+        store = getattr(self.keyword_search, "metadata_store", None)
+        if store is None or not results:
+            return
+        try:
+            superseded_map = store.superseded_file_map()
+        except Exception:
+            return
+        if not superseded_map:
+            return
+        for r in results:
+            replacers = superseded_map.get(r.file_path)
+            if replacers:
+                r.superseded_by = replacers
+                r.rrf_score *= 0.35  # strong demotion: stale beats nothing, loses to truth
 
     def _keyword_only(self, query: str, k: int,
                       file_paths: Optional[List[str]]) -> List[SearchResult]:

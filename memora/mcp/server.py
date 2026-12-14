@@ -156,10 +156,16 @@ class MemoraMCPServer:
                     if r.vector_score is not None:
                         score_info += f" | Vec: {r.vector_score:.3f}"
 
+                    # Temporal lineage marker
+                    lineage = ""
+                    if getattr(r, "superseded_by", None):
+                        lineage = (f" | ⏳ **SUPERSEDED by {', '.join(r.superseded_by)}** "
+                                   "(information below may be outdated)")
+
                     # Truncate content for display
                     content_preview = r.content[:200] + "..." if len(r.content) > 200 else r.content
 
-                    lines.append(f"**{i}.** [{source_info}] ({score_info})")
+                    lines.append(f"**{i}.** [{source_info}] ({score_info}){lineage}")
                     lines.append(f"    {content_preview}\n")
 
                 return "\n".join(lines)
@@ -310,6 +316,54 @@ class MemoraMCPServer:
                 return "\n".join(lines)
             except Exception as e:
                 logger.error(f"Find contradictions error: {e}")
+                raise ValueError(f"Error: {e}")
+
+        # supersede_note tool
+        @self.server.tool()
+        async def supersede_note(
+            new_path: str,
+            old_path: str,
+            reason: Optional[str] = None,
+        ) -> str:
+            """Record that one note replaces another (temporal memory lineage).
+
+            The old note is demoted in future searches and annotated with
+            'superseded by' lineage, so queries return current truth first.
+            """
+            try:
+                store = self.memory_manager.indexer.metadata_store
+                if new_path == old_path:
+                    raise ValueError("A note cannot supersede itself")
+                created = store.add_supersession(new_path, old_path, reason=reason)
+                if created:
+                    return (f"Recorded: '{old_path}' superseded by '{new_path}'"
+                            + (f" ({reason})" if reason else "")
+                            + "\nSearches now demote the old note and show lineage.")
+                existing = store.get_superseded_by(old_path)
+                return (f"Link already exists. '{old_path}' is superseded by: "
+                        + ", ".join(s["new_path"] for s in existing))
+            except Exception as e:
+                logger.error(f"Supersede error: {e}")
+                raise ValueError(f"Error: {e}")
+
+        # list_supersessions tool
+        @self.server.tool()
+        async def list_supersessions() -> str:
+            """List all supersession lineage links (which notes replaced which)."""
+            try:
+                store = self.memory_manager.indexer.metadata_store
+                rows = store.get_supersessions()
+                if not rows:
+                    return "No supersession links recorded."
+                import time as _time
+                lines = [f"Supersession lineage ({len(rows)} links, newest first):\n"]
+                for r in rows:
+                    when = _time.strftime("%Y-%m-%d", _time.localtime(r["created_at"] / 1000))
+                    lines.append(f"- ~~{r['old_path']}~~ → **{r['new_path']}** ({when})"
+                                 + (f" — {r['reason']}" if r["reason"] else ""))
+                return "\n".join(lines)
+            except Exception as e:
+                logger.error(f"List supersessions error: {e}")
                 raise ValueError(f"Error: {e}")
 
     async def run_stdio(self) -> None:
