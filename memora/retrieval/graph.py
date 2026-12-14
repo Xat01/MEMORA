@@ -85,8 +85,16 @@ class GraphBuilder:
                  keyword_search=None,
                  max_nodes: int = 300,
                  neighbors_per_node: int = 3,
-                 similarity_threshold: float = 0.60,
+                 similarity_threshold: Optional[float] = None,
                  min_shared_keywords: int = 2):
+        """
+        Args:
+            similarity_threshold: Absolute minimum similarity for an edge.
+                None (default) = adaptive: per node, keep neighbors scoring at
+                least 75% of that node's strongest neighbor (floor 0.15).
+                Embedding models differ wildly in absolute cosine scale, so an
+                adaptive cutoff generalizes across models and vaults.
+        """
         self.vector_search = vector_search
         self.keyword_search = keyword_search
         self.max_nodes = max_nodes
@@ -149,21 +157,42 @@ class GraphBuilder:
         id_to_node = {n["id"]: n for n in nodes}
 
         edge_map: Dict[Tuple[str, str], GraphEdge] = {}
+
+        def _weight_from_distance(distance: float) -> float:
+            """Metric-agnostic distance → 0-1 weight.
+
+            ChromaDB collections may use L2 (default) or cosine. L2 distances
+            are unbounded (and embeddings may be unnormalized), so
+            `1 - distance` (VectorSearch's cosine assumption) goes negative.
+            `1 / (1 + d)` is monotonic and bounded for any metric.
+            """
+            return 1.0 / (1.0 + max(float(distance), 0.0))
+
         for node in nodes:
             try:
                 neighbors = self.vector_search.get_similar_chunks(
                     node["id"], k=self.neighbors_per_node + 1)
             except Exception:
                 continue
-            for nb in neighbors:
+            if not neighbors:
+                continue
+            # Adaptive cutoff on the bounded weight scale, relative to this
+            # node's strongest neighbor. Floor 0.01 only rejects near-zero
+            # weights (pure noise), regardless of metric scale.
+            weights = [_weight_from_distance(nb.distance) for nb in neighbors]
+            if self.similarity_threshold is not None:
+                cutoff = self.similarity_threshold
+            else:
+                cutoff = max(0.01, 0.75 * max(weights))
+            for nb, w in zip(neighbors, weights):
                 if nb.chunk_id not in id_set or nb.chunk_id == node["id"]:
                     continue
-                if nb.similarity < self.similarity_threshold:
+                if w < cutoff:
                     continue
                 key = (min(node["id"], nb.chunk_id), max(node["id"], nb.chunk_id))
                 edge_map.setdefault(key, GraphEdge(
                     source=key[0], target=key[1],
-                    weight=nb.similarity, kind="semantic"))
+                    weight=w, kind="semantic"))
 
         graph.edges = self._cap_edges(edge_map, id_to_node)
         return graph

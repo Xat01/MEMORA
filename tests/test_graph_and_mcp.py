@@ -97,6 +97,71 @@ class TestGraphBuilder:
         g = GraphBuilder(vector_search=BrokenVector(), keyword_search=ks).build()
         assert len(g.nodes) == 5  # keyword graph still built
 
+    def test_l2_distances_produce_edges(self):
+        """Regression: L2 metric with unnormalized embeddings yields large
+        distances (23+). `1 - d` would go negative and reject every edge; the
+        builder must use the bounded 1/(1+d) conversion instead."""
+        from memora.retrieval.vector_search import VectorResult
+
+        class FakeVector:
+            """Mimics the real vault: L2 neighbor distances 23 / 199 / 225."""
+
+            def search(self, *a, **kw):
+                return [
+                    VectorResult("n1", "content one", "a.md", 0, "", "",
+                                 distance=0.5, similarity=0.5, score=0.5),
+                    VectorResult("n2", "content two", "b.md", 0, "", "",
+                                 distance=0.6, similarity=0.4, score=0.4),
+                    VectorResult("n3", "content three", "c.md", 0, "", "",
+                                 distance=0.7, similarity=0.3, score=0.3),
+                ]
+
+            def get_similar_chunks(self, chunk_id, k=5):
+                # Every node sees the same ranked neighbors
+                return [
+                    VectorResult("n1", "content one", "a.md", 0, "", "",
+                                 distance=23.0, similarity=-22.0, score=-22.0),
+                    VectorResult("n2", "content two", "b.md", 0, "", "",
+                                 distance=199.0, similarity=-198.0, score=-198.0),
+                    VectorResult("n3", "content three", "c.md", 0, "", "",
+                                 distance=225.0, similarity=-224.0, score=-224.0),
+                ]
+
+        class FakeKeyword:
+            def search(self, *a, **kw):
+                return []
+
+        g = GraphBuilder(vector_search=FakeVector(), keyword_search=FakeKeyword(),
+                         neighbors_per_node=3).build()
+        # Weights: 1/24=0.042, 1/200=0.005, 1/226=0.0044.
+        # Adaptive cutoff per node = 0.75 * 0.042 = 0.031 -> only the d=23
+        # neighbor survives; the 199/225 ones are correctly rejected.
+        pairs = {frozenset((e.source, e.target)) for e in g.edges}
+        assert len(g.edges) >= 1
+        for pair in pairs:
+            ids = set(pair)
+            assert "n2" not in ids or "n3" not in ids, \
+                "edge between the two farthest nodes should not exist"
+
+    def test_numpy_embeddings_dont_crash(self):
+        """Regression: newer ChromaDB returns numpy arrays from collection.get;
+        `not ndarray` raises ValueError. get_similar_chunks must handle it."""
+        import numpy as np
+        from unittest.mock import MagicMock
+        from memora.retrieval.vector_search import VectorSearch
+
+        mock_store = MagicMock()
+        mock_store.get.return_value = {
+            "ids": ["c1"],
+            "embeddings": np.array([[0.1, 0.2, 0.3]]),
+        }
+
+        vs = VectorSearch(vector_store=mock_store)
+        mock_store.query.return_value = {"ids": [[]], "documents": [[]],
+                                         "metadatas": [[]], "distances": [[]]}
+        # Must not raise; returns [] because query found nothing
+        assert vs.get_similar_chunks("c1", k=3) == []
+
 
 class TestGetAllFtsChunks:
     def test_returns_all_without_query(self, graph_store):

@@ -10,6 +10,16 @@ from rich.table import Table
 from rich.panel import Panel
 from rich.progress import Progress, SpinnerColumn, TextColumn
 
+# Windows consoles default to a legacy codepage (cp1252) that cannot render
+# Unicode spinner/emoji glyphs used by rich. Reconfigure to UTF-8 with a safe
+# fallback so CLI output never crashes on encoding (best-effort, Python 3.7+).
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except (ValueError, OSError):
+            pass
+
 from memora.config import get_config, MemoraConfig
 
 app = typer.Typer(

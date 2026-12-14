@@ -172,7 +172,10 @@ class VectorSearch:
         # Get the chunk's embedding
         chunk_data = self.vector_store.get([chunk_id])
 
-        if not chunk_data.get("embeddings") or not chunk_data["embeddings"]:
+        embeddings = chunk_data.get("embeddings")
+        # Newer ChromaDB returns numpy arrays; `not ndarray` is ambiguous.
+        has_embedding = embeddings is not None and len(embeddings) > 0
+        if not has_embedding:
             return []
 
         embedding = chunk_data["embeddings"][0]
