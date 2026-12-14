@@ -710,6 +710,94 @@ def supersede(
 
 
 @app.command()
+def resolve(
+    show_resolved: bool = typer.Option(False, "--show-resolved", help="Include already-resolved pairs in the scan"),
+    auto_dismiss_low: bool = typer.Option(False, "--auto-dismiss-low", help="Auto-dismiss pairs with confidence below 30%"),
+):
+    """Interactively resolve detected contradictions.
+
+    For each conflicting pair choose:
+      [A] A wins — A supersedes B (lineage recorded, B demoted in search)
+      [B] B wins — B supersedes A
+      [D] Dismiss — reviewed, not a real contradiction
+      [S] Skip — decide later
+    """
+    from memora.config import get_config
+    from memora.storage.metadata_store import MetadataStore
+    from memora.retrieval.keyword_search import KeywordSearch
+    from memora.memory.contradiction import ContradictionDetector
+
+    config = get_config_or_exit()
+    store = MetadataStore(db_path=config.sqlite_path)
+    keyword_search = KeywordSearch(metadata_store=store)
+
+    vector_search = None
+    if not config.embeddings_disabled:
+        try:
+            from memora.storage.vector_store import VectorStore
+            from memora.retrieval.vector_search import VectorSearch
+            vector_store = VectorStore(persist_path=str(config.chroma_path))
+            embedding_provider = _get_embedding_provider(config)
+            vector_search = VectorSearch(vector_store=vector_store,
+                                         embedding_provider=embedding_provider)
+        except Exception:
+            vector_search = None
+
+    detector = ContradictionDetector(vector_search=vector_search,
+                                     keyword_search=keyword_search,
+                                     store=store,
+                                     exclude_resolved=not show_resolved)
+    pairs = detector.detect()
+
+    if auto_dismiss_low:
+        dismissed = 0
+        for p in list(pairs):
+            if p.confidence < 0.30:
+                detector.resolve(p, "dismiss")
+                dismissed += 1
+        pairs = [p for p in pairs if p.confidence >= 0.30]
+        if dismissed:
+            console.print(f"[dim]Auto-dismissed {dismissed} low-confidence pair(s).[/dim]")
+
+    if not pairs:
+        console.print("[green]No unresolved contradictions. Your vault agrees with itself.[/green]")
+        return
+
+    console.print(f"[bold yellow]{len(pairs)} contradiction(s) to resolve:[/bold yellow]\n")
+    resolved_count = {"a": 0, "b": 0, "d": 0, "s": 0}
+
+    for i, p in enumerate(pairs, 1):
+        signal_txt = f" · {', '.join(p.signals)}" if p.signals else ""
+        console.print(f"[bold]── Pair {i}/{len(pairs)}[/bold] [dim]confidence {p.confidence:.0%}{signal_txt}[/dim]")
+        console.print(f"  [cyan]A[/cyan] [{p.file_path_a}]")
+        console.print(f"     {(p.content_a or '')[:220]}")
+        console.print(f"  [magenta]B[/magenta] [{p.file_path_b}]")
+        console.print(f"     {(p.content_b or '')[:220]}")
+
+        choice = typer.prompt("  Resolve [A]/[B]/[D]ismiss/[S]kip", default="s").strip().lower()
+        if choice.startswith("a"):
+            detector.resolve(p, "a_over_b")
+            resolved_count["a"] += 1
+            console.print(f"  [green]→ A supersedes B[/green] ({p.file_path_b} demoted in search)\n")
+        elif choice.startswith("b"):
+            detector.resolve(p, "b_over_a")
+            resolved_count["b"] += 1
+            console.print(f"  [green]→ B supersedes A[/green] ({p.file_path_a} demoted in search)\n")
+        elif choice.startswith("d"):
+            detector.resolve(p, "dismiss")
+            resolved_count["d"] += 1
+            console.print("  [dim]→ Dismissed (won't be re-reported)[/dim]\n")
+        else:
+            resolved_count["s"] += 1
+            console.print("  [dim]→ Skipped[/dim]\n")
+
+    console.print(f"[bold]Done:[/bold] {resolved_count['a']} A-wins, {resolved_count['b']} B-wins, "
+                  f"{resolved_count['d']} dismissed, {resolved_count['s']} skipped")
+    if resolved_count["a"] or resolved_count["b"]:
+        console.print("[dim]Supersession links recorded — search now prefers the surviving notes.[/dim]")
+
+
+@app.command()
 def doctor(
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Show detailed output"),
     json_output: bool = typer.Option(False, "--json", "-j", help="Output as JSON"),

@@ -136,6 +136,15 @@ class MetadataStore:
                     ON supersessions(old_path);
                 CREATE INDEX IF NOT EXISTS idx_supersessions_new
                     ON supersessions(new_path);
+
+                -- Contradiction resolutions: user decisions on detected
+                -- conflicting pairs, so they are not re-reported forever.
+                CREATE TABLE IF NOT EXISTS contradiction_resolutions (
+                    pair_key TEXT PRIMARY KEY,
+                    resolution TEXT NOT NULL
+                        CHECK (resolution IN ('a_over_b', 'b_over_a', 'dismiss')),
+                    created_at INTEGER NOT NULL
+                );
             """)
 
     @contextmanager
@@ -242,6 +251,15 @@ class MetadataStore:
             if row:
                 return ChunkRecord(**dict(row))
             return None
+
+    def get_chunks_by_id(self, chunk_id: str) -> list[dict]:
+        """Look up a chunk by id (FTS table — works for all indexed chunks)."""
+        with self._conn() as conn:
+            rows = conn.execute("""
+                SELECT chunk_id AS id, file_path, heading_path
+                FROM chunks_fts WHERE chunk_id = ?
+            """, (chunk_id,)).fetchall()
+            return [dict(r) for r in rows]
 
     def get_chunks_by_file(self, file_path: str) -> list[ChunkRecord]:
         """Get all chunks for a file."""
@@ -410,6 +428,52 @@ class MetadataStore:
         for r in rows:
             out.setdefault(r["old_path"], []).append(r["new_path"])
         return out
+
+    # =========================================================================
+    # Contradiction Resolutions
+    # =========================================================================
+
+    def add_resolution(self, pair_key: str, resolution: str) -> bool:
+        """
+        Record a user decision for a contradiction pair.
+
+        resolution: 'a_over_b' (supersede B by A), 'b_over_a', or 'dismiss'.
+        Re-resolving overwrites the previous decision.
+        """
+        if resolution not in ("a_over_b", "b_over_a", "dismiss"):
+            return False
+        with self._conn() as conn:
+            conn.execute("""
+                INSERT INTO contradiction_resolutions (pair_key, resolution, created_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(pair_key) DO UPDATE SET
+                    resolution = excluded.resolution,
+                    created_at = excluded.created_at
+            """, (pair_key, resolution, int(time.time() * 1000)))
+            return True
+
+    def resolved_pair_keys(self) -> set[str]:
+        """Keys of all resolved contradiction pairs."""
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT pair_key FROM contradiction_resolutions").fetchall()
+            return {r["pair_key"] for r in rows}
+
+    def get_resolution(self, pair_key: str) -> Optional[str]:
+        """Resolution for a pair key, or None."""
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT resolution FROM contradiction_resolutions WHERE pair_key = ?",
+                (pair_key,)).fetchone()
+            return row["resolution"] if row else None
+
+    def remove_resolution(self, pair_key: str) -> bool:
+        """Forget a decision (pair will be re-reported on next scan)."""
+        with self._conn() as conn:
+            cur = conn.execute(
+                "DELETE FROM contradiction_resolutions WHERE pair_key = ?",
+                (pair_key,))
+            return cur.rowcount > 0
 
     def keyword_search_with_filters(self, query: str, k: int = 10,
                                     file_paths: Optional[list[str]] = None,
