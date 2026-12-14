@@ -1,1 +1,0 @@
-C:\Users\sa595\Desktop\MEMORA\rust\target\release\keyword_search_ffi.dll: C:\Users\sa595\Desktop\MEMORA\rust\keyword_search_bridge\build.rs C:\Users\sa595\Desktop\MEMORA\rust\keyword_search_bridge\src\lib.rs C:\Users\sa595\Desktop\MEMORA\rust\keyword_search_bridge\src\port.rs
