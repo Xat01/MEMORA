@@ -55,6 +55,9 @@ class HybridSearch:
 
     Where k is a constant (typically 60) that controls the influence
     of lower-ranked results.
+
+    Embedding-free mode: when vector_search is None (e.g. EMBEDDING_PROVIDER=none),
+    "hybrid" and "vector" modes gracefully degrade to keyword-only search.
     """
 
     def __init__(self,
@@ -62,8 +65,13 @@ class HybridSearch:
                  vector_search: Optional[VectorSearch] = None,
                  rrf_k: Optional[int] = None):
         self.keyword_search = keyword_search or KeywordSearch()
-        self.vector_search = vector_search or VectorSearch()
+        self.vector_search = vector_search
         self.rrf_k = rrf_k or 60
+
+    @property
+    def vector_available(self) -> bool:
+        """True when semantic search is available."""
+        return self.vector_search is not None
 
     def search(self, query: str, k: int = 10,
                mode: str = "hybrid",
@@ -85,6 +93,10 @@ class HybridSearch:
         valid_modes = ("hybrid", "keyword", "vector")
         if mode not in valid_modes:
             raise ValueError(f"Invalid mode: {mode}. Must be one of {valid_modes}")
+
+        if not self.vector_available and mode != "keyword":
+            # Graceful degradation: BM25-only fallback
+            return self._keyword_only(query, k, file_paths)
 
         if mode == "keyword":
             return self._keyword_only(query, k, file_paths)
@@ -220,19 +232,20 @@ class HybridSearch:
     def get_chunk_by_id(self, chunk_id: str) -> Optional[SearchResult]:
         """Retrieve a specific chunk by ID."""
         # Try vector store first (has full metadata)
-        vec_data = self.vector_search.vector_store.get([chunk_id])
+        if self.vector_available:
+            vec_data = self.vector_search.vector_store.get([chunk_id])
 
-        if vec_data.get("ids") and vec_data["ids"]:
-            metadata = vec_data["metadatas"][0]
-            content = vec_data["documents"][0]
+            if vec_data.get("ids") and vec_data["ids"]:
+                metadata = vec_data["metadatas"][0]
+                content = vec_data["documents"][0]
 
-            return SearchResult(
-                chunk_id=chunk_id,
-                content=content,
-                file_path=metadata.get("file_path", ""),
-                chunk_index=metadata.get("chunk_index", 0),
-                heading_path=metadata.get("heading_path", ""),
-                tags=[t.strip() for t in metadata.get("tags", "").split(",")] if metadata.get("tags") else [],
-                source="direct",
-            )
+                return SearchResult(
+                    chunk_id=chunk_id,
+                    content=content,
+                    file_path=metadata.get("file_path", ""),
+                    chunk_index=metadata.get("chunk_index", 0),
+                    heading_path=metadata.get("heading_path", ""),
+                    tags=[t.strip() for t in metadata.get("tags", "").split(",")] if metadata.get("tags") else [],
+                    source="direct",
+                )
         return None

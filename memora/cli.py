@@ -296,11 +296,19 @@ def search(
     from memora.retrieval.hybrid_search import HybridSearch
 
     metadata_store = MetadataStore(db_path=config.sqlite_path)
-    vector_store = VectorStore(persist_path=str(config.chroma_path))
     keyword_search = KeywordSearch(metadata_store=metadata_store)
-    embedding_provider = _get_embedding_provider(config)
-    vector_search = VectorSearch(vector_store=vector_store, embedding_provider=embedding_provider)
-    hybrid_search = HybridSearch(keyword_search=keyword_search, vector_search=vector_search)
+
+    if config.embeddings_disabled:
+        # Embedding-free mode: BM25 keyword search only
+        if mode == "vector":
+            console.print("[yellow]Embeddings disabled (EMBEDDING_PROVIDER=none); "
+                          "falling back to keyword search[/yellow]")
+        hybrid_search = HybridSearch(keyword_search=keyword_search, vector_search=None)
+    else:
+        vector_store = VectorStore(persist_path=str(config.chroma_path))
+        embedding_provider = _get_embedding_provider(config)
+        vector_search = VectorSearch(vector_store=vector_store, embedding_provider=embedding_provider)
+        hybrid_search = HybridSearch(keyword_search=keyword_search, vector_search=vector_search)
 
     console.print(f"[bold]Searching[/bold] ({mode}): [cyan]{query}[/cyan]")
 

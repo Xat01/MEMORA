@@ -17,7 +17,8 @@ MEMORA is an open-source, model-independent memory infrastructure that enables A
   - **OpenAI-compatible APIs** (OpenAI `text-embedding-3-small`, OpenRouter, Together AI, Fireworks, Azure OpenAI).
   - **Self-hosted inference** (vLLM, LiteLLM, text-embeddings-inference, LM Studio).
   - **Custom providers** via Python subclassing.
-- **Incremental Indexing** — Fast hashing detects added, modified, and deleted notes; only processes what changed.
+- **Embedding-Free Mode** - Set `EMBEDDING_PROVIDER=none` to run with zero ML dependencies: pure BM25 keyword search via SQLite FTS5. Works on any machine - no Ollama, no GPU, no API keys. Perfect for Raspberry Pi, CI, or minimal setups.
+- **Incremental Indexing** - Fast hashing detects added, modified, and deleted notes; only processes what changed.
 - **Model Context Protocol (MCP)** — Exposes memory tools directly to Claude Desktop, Cursor, Antigravity, and any MCP client.
 - **Security First** — Path traversal protection, zero external telemetry, local-first by design.
 

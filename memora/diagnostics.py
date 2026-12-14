@@ -143,10 +143,18 @@ class Doctor:
         # Configuration
         self._check_configuration()
 
-        # External services
-        self._check_ollama()
-        self._check_embedding_model()
-        self._check_chromadb()
+        # External services (embedding checks skipped in embedding-free mode)
+        if getattr(self.config, "embeddings_disabled", False):
+            self.report.add_check(CheckResult(
+                name="Embedding Provider",
+                status=CheckStatus.PASS,
+                message="Embedding-free mode active (BM25 keyword search only)",
+                details={"provider": "none"},
+            ))
+        else:
+            self._check_ollama()
+            self._check_embedding_model()
+            self._check_chromadb()
         self._check_sqlite()
 
         # Vault

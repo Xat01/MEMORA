@@ -34,7 +34,11 @@ class MemoryManager:
 
         self.config = get_config()
         self.indexer = indexer or Indexer()
-        self.hybrid_search = hybrid_search or HybridSearch()
+        if hybrid_search is not None:
+            self.hybrid_search = hybrid_search
+        else:
+            # Skip vector store entirely in embedding-free mode
+            self.hybrid_search = HybridSearch(vector_search=None) if self.config.embeddings_disabled else HybridSearch()
         self.memory_capture = memory_capture or MemoryCapture()
 
     def memorize(self, content: str, tags: Optional[List[str]] = None,

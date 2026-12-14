@@ -180,7 +180,7 @@ def create_config_class(project_root: Path):
         # =====================================================================
         embedding_provider: str = Field(
             default="ollama",
-            description="Embedding provider: 'ollama', 'openai', or fully-qualified class name",
+            description="Embedding provider: 'ollama', 'openai', 'none' (BM25-only, zero ML deps), or fully-qualified class name",
             validation_alias="EMBEDDING_PROVIDER",
         )
 
@@ -294,6 +294,11 @@ def create_config_class(project_root: Path):
         # -----------------------------------------------------------------
         # Computed Properties
         # -----------------------------------------------------------------
+
+        @property
+        def embeddings_disabled(self) -> bool:
+            """True when running in embedding-free (BM25-only) mode."""
+            return self.embedding_provider.strip().lower() in ("none", "keyword", "bm25", "off", "disabled")
 
         @property
         def data_dir(self) -> Path:
