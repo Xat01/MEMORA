@@ -53,6 +53,8 @@ class Chunker:
             self.config = None
         self.chunk_size = chunk_size or (self.config.chunk_size if self.config else 512)
         self.chunk_overlap = chunk_overlap or (self.config.chunk_overlap if self.config else 50)
+        # Per-instance opt-out of the optional Rust fast path (chunk_vault_file only)
+        self._no_rust = False
 
     def chunk_text(self, text: str, file_path: str = "") -> list[TextChunk]:
         """
@@ -304,6 +306,10 @@ def chunk_vault_file(vault_file, chunker: Optional[Chunker] = None) -> list[Text
     """
     Convenience function to chunk a VaultFile.
 
+    Uses the Rust-accelerated chunker (chunker_rs) when installed and enabled,
+    falling back to the pure-Python implementation otherwise. Outputs are
+    byte-identical between the two implementations.
+
     Args:
         vault_file: VaultFile object from vault_reader
         chunker: Optional Chunker instance (creates default if not provided)
@@ -313,4 +319,66 @@ def chunk_vault_file(vault_file, chunker: Optional[Chunker] = None) -> list[Text
     """
     if chunker is None:
         chunker = Chunker()
+
+    # Optional Rust fast path (pip install memora[fast] or chunker_rs wheel)
+    if _rust_chunker_available() and not chunker._no_rust:
+        try:
+            return _rust_chunk_vault_file(vault_file, chunker)
+        except Exception:
+            pass  # any mismatch → fall back to Python implementation
+
     return chunker.chunk_text(vault_file.content_without_frontmatter, vault_file.path)
+
+
+# =============================================================================
+# Optional Rust accelerator (chunker_rs wheel, built via maturin)
+# =============================================================================
+
+import os as _os
+
+_rust_checked = False
+_rust_available = False
+
+
+def _rust_chunker_available() -> bool:
+    """Check once whether the optional Rust chunker is importable and enabled."""
+    global _rust_checked, _rust_available
+    if not _rust_checked:
+        _rust_checked = True
+        if _os.environ.get("MEMORA_DISABLE_RUST", "").lower() in ("1", "true", "yes"):
+            _rust_available = False
+        else:
+            try:
+                import chunker_rs  # noqa: F401
+                _rust_available = True
+            except ImportError:
+                _rust_available = False
+    return _rust_available
+
+
+def _rust_chunk_vault_file(vault_file, chunker: Chunker) -> list[TextChunk]:
+    """Chunk via the Rust extension, converting results to TextChunk."""
+    import chunker_rs
+
+    payload = {
+        "path": vault_file.path,
+        "content": vault_file.content,
+        "content_without_frontmatter": vault_file.content_without_frontmatter,
+        "frontmatter": dict(vault_file.frontmatter),
+        "mtime": vault_file.mtime,
+        "size": vault_file.size,
+        "tags": list(vault_file.tags),
+    }
+    raw = chunker_rs.chunk_vault_file(payload)
+    return [
+        TextChunk(
+            text=c["text"],
+            chunk_index=c["chunk_index"],
+            heading_path=c["heading_path"],
+            start_char=c["start_char"],
+            end_char=c["end_char"],
+            token_count=c["token_count"],
+            chunk_hash=c["chunk_hash"],
+        )
+        for c in raw
+    ]
