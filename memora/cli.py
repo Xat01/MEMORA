@@ -1020,6 +1020,97 @@ def diff(
 
 
 @app.command()
+def secrets(
+    path: str = typer.Option(None, "--path", help="File or directory to scan (default: the vault)"),
+    min_severity: str = typer.Option("low", "--min-severity", help="Minimum severity: info, low, medium, high, critical"),
+    json_output: bool = typer.Option(False, "--json", help="Emit findings as JSON"),
+    entropy: bool = typer.Option(True, "--entropy/--no-entropy", help="Also flag high-entropy strings"),
+    exclude: str = typer.Option(None, "--exclude", help="Comma-separated globs to skip (e.g. 'Archive/*,*.tmp.md')"),
+    fail_on_found: bool = typer.Option(False, "--fail-on-found", help="Exit 1 when findings meet the threshold"),
+):
+    """Scan the vault for exposed secrets (API keys, tokens, private keys)."""
+    import json as _json
+    from memora.security.secrets import (
+        Severity,
+        at_least,
+        scan_text,
+        scan_vault,
+        summarize,
+    )
+
+    try:
+        minimum = Severity.parse(min_severity)
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(1)
+
+    config = get_config_or_exit()
+    excludes = [p.strip() for p in exclude.split(",") if p.strip()] if exclude else []
+
+    target = Path(path) if path else Path(config.vault_path)
+    if target.is_file():
+        try:
+            text = target.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            console.print(f"[red]Cannot read {target}:[/red] {exc}")
+            raise typer.Exit(1)
+        findings = scan_text(text, str(target), include_entropy=entropy)
+    elif target.is_dir():
+        findings = scan_vault(target, include_entropy=entropy, exclude=excludes)
+    else:
+        console.print(f"[red]Path not found:[/red] {target}")
+        raise typer.Exit(1)
+
+    findings = sorted(
+        at_least(findings, minimum),
+        key=lambda f: (-int(f.severity), f.file, f.line),
+    )
+
+    if json_output:
+        console.print(_json.dumps([f.to_dict() for f in findings], indent=2))
+        raise typer.Exit(1 if (fail_on_found and findings) else 0)
+
+    if not findings:
+        console.print(
+            f"[green]✓[/green] No secrets found at or above "
+            f"[bold]{minimum.name.lower()}[/bold] severity."
+        )
+        raise typer.Exit(0)
+
+    colors = {
+        Severity.CRITICAL: "bold red",
+        Severity.HIGH: "red",
+        Severity.MEDIUM: "yellow",
+        Severity.LOW: "dim",
+        Severity.INFO: "dim",
+    }
+    table = Table(title=f"Potential secrets ({len(findings)})", show_lines=False)
+    table.add_column("Severity", no_wrap=True)
+    table.add_column("Location", overflow="fold")
+    table.add_column("Type", overflow="fold")
+    table.add_column("Match (masked)", overflow="fold")
+    for f in findings:
+        table.add_row(
+            f"[{colors[f.severity]}]{f.severity.name}[/]",
+            f"{f.file}:{f.line}",
+            f.name,
+            f.masked,
+        )
+    console.print(table)
+
+    counts = summarize(findings)
+    console.print("  " + ", ".join(
+        f"{name}: {count}" for name, count in counts.items() if count
+    ))
+    console.print(
+        "[dim]Matches are masked. Move secrets to a password manager or a "
+        ".env outside the vault, then re-index.[/dim]"
+    )
+    if fail_on_found:
+        raise typer.Exit(1)
+
+
+@app.command()
 def doctor(
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Show detailed output"),
     json_output: bool = typer.Option(False, "--json", "-j", help="Output as JSON"),

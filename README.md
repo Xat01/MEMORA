@@ -31,6 +31,7 @@ MEMORA is an open-source, model-independent memory infrastructure that enables A
 - **Zero-Dependency Watch Mode** - `memora watch` keeps the index fresh automatically: a small poller detects added/modified/deleted notes and runs an incremental re-index (debounced). No `watchdog`/fsnotify, no extra installs — just MEMORA watching your vault.
 - **Model Context Protocol (MCP)** — Exposes memory tools directly to Claude Desktop, Cursor, Antigravity, and any MCP client.
 - **Security First** — Path traversal protection, zero external telemetry, local-first by design.
+- **Secret Scanner** - `memora secrets` scans your vault for exposed credentials (AWS, OpenAI, Anthropic, GitHub, Google, Slack, Stripe, Twilio and SendGrid keys, PEM private keys, JWTs, connection strings, and high-entropy strings) *before* they get embedded into agent memory. Findings are always masked; `--json` and `--fail-on-found` make it CI-ready, and `memora doctor` runs a high-confidence scan automatically.
 
 ---
 
@@ -251,6 +252,8 @@ Restart Claude Desktop, and the hammer icon will immediately turn green with all
 | `memora diff --since 2w` | Knowledge changelog: new/changed/vanished notes, new contradictions, lineage events |
 | `memora diff` | Diff against last snapshot (first run creates baseline) |
 | `memora resurface` | Surface stale but valuable notes you haven't touched — "still true?" |
+| `memora secrets` | Scan for exposed secrets (API keys, tokens, private keys); matches are masked |
+| `memora secrets --json --fail-on-found` | CI gate: emit JSON and exit 1 when secrets are found |
 | `memora graph` | Render a semantic similarity graph of your vault in the browser |
 | `memora check-provider` | Verify connection to configured embedding provider |
 | `memora pull-model` | Download embedding model in Ollama |
