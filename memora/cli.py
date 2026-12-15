@@ -284,6 +284,65 @@ def ingest(
 
 
 @app.command()
+def watch(
+    interval: float = typer.Option(2.0, "--interval", help="Seconds between vault polls"),
+    debounce: float = typer.Option(0.6, "--debounce", help="Seconds to coalesce rapid edits"),
+    initial: bool = typer.Option(True, "--initial/--no-initial", help="Index once before watching"),
+    verbose: bool = typer.Option(False, "--verbose", "-v", help="Verbose output"),
+):
+    """Watch the vault and auto-reindex on changes (zero dependencies)."""
+    import time as _time
+    from memora.ingestion.indexer import create_indexer
+    from memora.watch import VaultWatcher
+
+    config = get_config_or_exit()
+
+    def progress_callback(message: str, current: int, total: int):
+        if verbose:
+            console.print(f"  [dim]{message}[/dim] ({current}/{total})")
+
+    indexer = create_indexer(progress_callback=progress_callback)
+
+    if initial:
+        console.print("[bold]Initial index[/bold] [dim](incremental)[/dim]…")
+        stats = indexer.index()
+        console.print(
+            f"[green]Ready[/green] — {stats.files_indexed} indexed, "
+            f"{stats.files_skipped} unchanged, {stats.files_deleted} deleted."
+        )
+
+    last = {}
+
+    def reindex():
+        last["stats"] = indexer.index()
+        return last["stats"]
+
+    watcher = VaultWatcher(
+        config.vault_path, reindex=reindex, interval=interval, debounce=debounce,
+    )
+
+    def on_change(changes):
+        bits = ", ".join(
+            f"{len(changes[k])} {k}" for k in ("added", "modified", "removed")
+            if changes[k]
+        )
+        s = last.get("stats")
+        extra = (f" [dim]({s.files_indexed} files, "
+                 f"{s.chunks_created}+{s.chunks_updated} chunks)[/dim]") if s else ""
+        console.print(f"[cyan]↻[/cyan] {bits} → reindexed{extra}")
+
+    console.print(f"[bold]Watching[/bold] {config.vault_path} [dim](Ctrl+C to stop)[/dim]")
+    try:
+        while True:
+            changes = watcher.poll_once()
+            if changes:
+                on_change(changes)
+            _time.sleep(watcher.interval)
+    except KeyboardInterrupt:
+        console.print("\n[dim]Stopped watching.[/dim]")
+
+
+@app.command()
 def search(
     query: str = typer.Argument(..., help="Search query"),
     k: int = typer.Option(10, "--k", "-k", help="Number of results"),
