@@ -182,6 +182,10 @@ class TestServer:
         assert "d3.forceManyBody" in html
         assert "d3.zoom" in html
         assert 'id="viewSel"' in html
+        # curved (Gephi-style) edges + click-to-focus
+        assert "function linkPath" in html
+        assert "Q${cx},${cy}" in html
+        assert "focusId" in html
         # force graph binds the file-level edges + files from the payload
         assert "edges_file" in html
         assert "state.view === 'graph'" in html

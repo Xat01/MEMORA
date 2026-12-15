@@ -444,7 +444,7 @@ main { flex:1; display:flex; min-height:0; }
 .badge { background:#e6a23c; color:#111; font-size:11px; border-radius:10px; padding:1px 7px; margin-left:6px; }
 .empty { color:var(--dim); font-style:italic; }
 /* Obsidian-style force graph */
-#viz svg .link { stroke:#5b7fb0; stroke-opacity:.28; }
+#viz svg .link { stroke:#5b7fb0; stroke-opacity:.28; fill:none; stroke-linecap:round; }
 #viz svg .link.strong { stroke-opacity:.7; }
 #viz svg g.node { cursor:pointer; }
 #viz svg g.node circle { stroke:#0d1117; stroke-width:1.5; transition:stroke .12s; }
@@ -622,6 +622,8 @@ function renderForce(){
     `${Object.keys(state.data.files).length} notes · ${state.data.mode} mode · graph`;
   document.getElementById('upBtn').style.display = 'none';
   document.getElementById('crumb').innerHTML = '<b>All notes</b>';
+  document.getElementById('panel').innerHTML =
+    '<h3>Details</h3><div class="empty">Click a note to inspect it. Drag a node to pin it, scroll to zoom.</div>';
   renderLegend();
 
   const files = state.data.files;
@@ -630,21 +632,35 @@ function renderForce(){
     name: (files[f].label || f).split('/').pop(),
     group: files[f].group,
     chunks: files[f].chunks || 1,
-    r: Math.min(26, 5 + Math.sqrt(files[f].chunks || 1) * 2.6),
   }));
   const nodeById = new Map(nodes.map(n => [n.id, n]));
   const links = (state.data.edges_file || [])
-    .map(e => ({ source: e.source.replace('file::',''), target: e.target.replace('file::',''), weight: e.weight || 0.3 }))
+    .map((e, i) => ({
+      source: e.source.replace('file::',''), target: e.target.replace('file::',''),
+      weight: e.weight || 0.3,
+      curve: ((i % 2) ? 1 : -1) * 0.07,
+    }))
     .filter(e => nodeById.has(e.source) && nodeById.has(e.target));
 
+  // degree + adjacency, then size nodes by content + connectivity
   const adj = new Map(nodes.map(n => [n.id, new Set()]));
-  for (const l of links){ adj.get(l.source).add(l.target); adj.get(l.target).add(l.source); }
+  const deg = new Map(nodes.map(n => [n.id, 0]));
+  for (const l of links){
+    adj.get(l.source).add(l.target); adj.get(l.target).add(l.source);
+    deg.set(l.source, deg.get(l.source)+1); deg.set(l.target, deg.get(l.target)+1);
+  }
+  for (const n of nodes){
+    n.deg = deg.get(n.id) || 0;
+    n.r = Math.min(32, 5 + Math.sqrt(n.chunks) * 2.1 + Math.sqrt(n.deg) * 1.9);
+  }
 
   const container = svg.append('g');
 
+  // curved edges (Gephi-style)
   const linkSel = container.append('g')
-    .selectAll('line').data(links).join('line')
+    .selectAll('path').data(links).join('path')
     .attr('class', d => 'link' + (d.weight >= 0.55 ? ' strong' : ''))
+    .attr('fill', 'none')
     .attr('stroke-width', d => Math.max(0.6, Math.min(4.5, d.weight * 5)));
 
   const nodeSel = container.append('g')
@@ -653,28 +669,37 @@ function renderForce(){
   nodeSel.append('circle')
     .attr('r', d => d.r)
     .attr('fill', d => colorOf(d.group))
-    .attr('fill-opacity', .85);
+    .attr('fill-opacity', .9)
+    .style('filter', d => d.deg >= 4 ? 'drop-shadow(0 0 5px '+colorOf(d.group)+'aa)' : 'none');
 
-  nodeSel.append('text')
+  const labelSel = nodeSel.append('text')
     .attr('x', d => d.r + 3).attr('y', 4)
+    .attr('opacity', .9)
     .text(d => d.name.length > 26 ? d.name.slice(0,25)+'…' : d.name);
+
+  // focus / hover highlighting (click a node to pin focus, click background to clear)
+  let focusId = null;
+  function applyFocus(id){
+    if (!id){ nodeSel.classed('dim', false).classed('highlight', false);
+              linkSel.classed('dim', false); return; }
+    const nb = adj.get(id) || new Set();
+    nodeSel.classed('dim', n => n.id !== id && !nb.has(n.id));
+    nodeSel.classed('highlight', n => n.id === id || nb.has(n.id));
+    linkSel.classed('dim', l => !(l.source.id === id || l.target.id === id));
+  }
 
   nodeSel
     .on('mouseenter', (ev, d) => {
-      const nb = adj.get(d.id);
-      nodeSel.classed('dim', n => n.id !== d.id && !nb.has(n.id));
-      nodeSel.classed('highlight', n => n.id === d.id || nb.has(n.id));
-      linkSel.classed('dim', l => !(l.source.id === d.id || l.target.id === d.id));
+      applyFocus(d.id);
       tip.style.display = 'block';
-      tip.innerHTML = '<b>'+esc(d.name)+'</b><br><span style="color:#8b98a8">'+esc(d.full)+'</span><br>'+d.chunks+' chunks · '+esc(d.group);
+      tip.innerHTML = '<b>'+esc(d.name)+'</b><br><span style="color:#8b98a8">'+esc(d.full)+'</span><br>'
+        + d.chunks+' chunks · '+d.deg+' links · '+esc(d.group);
     })
     .on('mousemove', ev => { tip.style.left=(ev.clientX+14)+'px'; tip.style.top=(ev.clientY+14)+'px'; })
-    .on('mouseleave', () => {
-      nodeSel.classed('dim', false).classed('highlight', false);
-      linkSel.classed('dim', false);
-      tip.style.display = 'none';
-    })
-    .on('click', (ev, d) => { ev.stopPropagation(); selectFile(d.full); });
+    .on('mouseleave', () => { applyFocus(focusId); tip.style.display = 'none'; })
+    .on('click', (ev, d) => { ev.stopPropagation(); focusId = d.id; applyFocus(focusId); selectFile(d.full); });
+
+  svg.on('click', () => { focusId = null; applyFocus(null); });
 
   let sim;
   const drag = d3.drag()
@@ -683,25 +708,35 @@ function renderForce(){
     .on('end', (ev, d) => { if(!ev.active) sim.alphaTarget(0); d.fx = ev.x; d.fy = ev.y; });
   nodeSel.call(drag);
 
+  function linkPath(d){
+    const dx = d.target.x - d.source.x, dy = d.target.y - d.source.y;
+    const dist = Math.sqrt(dx*dx + dy*dy) || 1;
+    const bend = d.curve * dist;
+    const cx = (d.source.x + d.target.x)/2 - (dy/dist) * bend;
+    const cy = (d.source.y + d.target.y)/2 + (dx/dist) * bend;
+    return `M${d.source.x},${d.source.y}Q${cx},${cy} ${d.target.x},${d.target.y}`;
+  }
+
   sim = d3.forceSimulation(nodes)
     .force('link', d3.forceLink(links).id(d => d.id)
-      .distance(l => 50 + 90 * (1 - l.weight))
-      .strength(l => 0.15 + l.weight * 0.55))
-    .force('charge', d3.forceManyBody().strength(-170).distanceMax(600))
+      .distance(l => 45 + 80 * (1 - l.weight))
+      .strength(l => 0.08 + l.weight * 0.45))
+    .force('charge', d3.forceManyBody().strength(-230).distanceMax(700))
     .force('center', d3.forceCenter(W/2, H/2))
-    .force('collide', d3.forceCollide().radius(d => d.r + 7))
+    .force('collide', d3.forceCollide().radius(d => d.r + 8))
     .force('x', d3.forceX(W/2).strength(0.03))
     .force('y', d3.forceY(H/2).strength(0.03))
     .on('tick', () => {
-      linkSel
-        .attr('x1', l => l.source.x).attr('y1', l => l.source.y)
-        .attr('x2', l => l.target.x).attr('y2', l => l.target.y);
+      linkSel.attr('d', linkPath);
       nodeSel.attr('transform', d => `translate(${d.x},${d.y})`);
     });
   _sim = sim;
 
+  // zoom / pan with zoom-adaptive label opacity (Obsidian/Gephi feel)
   svg.call(d3.zoom().scaleExtent([0.15, 5]).on('zoom', ev => {
     container.attr('transform', ev.transform);
+    const k = ev.transform.k;
+    labelSel.attr('opacity', k < 0.55 ? 0.12 : (k < 0.85 ? 0.55 : 0.9));
   }));
 
   markContradictionNodes();
