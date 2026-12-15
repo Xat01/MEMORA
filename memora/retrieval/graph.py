@@ -443,6 +443,16 @@ main { flex:1; display:flex; min-height:0; }
 .tip { position:fixed; pointer-events:none; background:#1c2430; border:1px solid var(--line); padding:6px 9px; border-radius:6px; font-size:12px; max-width:320px; z-index:10; display:none; }
 .badge { background:#e6a23c; color:#111; font-size:11px; border-radius:10px; padding:1px 7px; margin-left:6px; }
 .empty { color:var(--dim); font-style:italic; }
+/* Obsidian-style force graph */
+#viz svg .link { stroke:#5b7fb0; stroke-opacity:.28; }
+#viz svg .link.strong { stroke-opacity:.7; }
+#viz svg g.node { cursor:pointer; }
+#viz svg g.node circle { stroke:#0d1117; stroke-width:1.5; transition:stroke .12s; }
+#viz svg g.node text { pointer-events:none; fill:#c9d4e0; font-size:9px;
+  paint-order:stroke; stroke:#0d1117; stroke-width:2.5px; stroke-linejoin:round; }
+#viz svg g.node.dim, #viz svg .link.dim { opacity:.1; }
+#viz svg g.node.highlight circle { stroke:#ffffff; }
+#viz svg g.node.contra circle { stroke:#e6a23c; stroke-width:2.5px; }
 </style>
 </head>
 <body>
@@ -450,6 +460,10 @@ main { flex:1; display:flex; min-height:0; }
   <span class="brand">MEMORA</span>
   <span class="muted">semantic knowledge graph</span>
   <select id="lensSel"></select>
+  <select id="viewSel" title="View mode">
+    <option value="graph">🕸 Graph</option>
+    <option value="bubbles">🔵 Bubbles</option>
+  </select>
   <span id="crumb"></span>
   <span style="flex:1"></span>
   <span class="muted" id="stats"></span>
@@ -464,12 +478,13 @@ main { flex:1; display:flex; min-height:0; }
 <div class="tip" id="tip"></div>
 <script>
 const PALETTE = ['#5b8def','#4fc08d','#e6a23c','#e57373','#9b6fd6','#4ec9d4','#d4874e','#8bc34a','#f06292','#78909c','#6ea8fe','#c3a6ff'];
-const state = { data:null, level:'clusters', cluster:null, file:null, contradictions:[] };
+const state = { data:null, level:'clusters', cluster:null, file:null, contradictions:[], view:'graph' };
 const tip = document.getElementById('tip');
 const colorOf = g => PALETTE[[...new Set(Object.values(state.data.files).map(f=>f.group))].sort().indexOf(g) % PALETTE.length] || '#5b8def';
 const esc = s => (s||'').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 
 let _booted = false;
+let _sim = null;
 async function boot(){
   if (_booted) return;
   _booted = true;
@@ -478,6 +493,7 @@ async function boot(){
     if (!res.ok) throw new Error('graph API returned ' + res.status);
     state.data = await res.json();
     initLens();
+    initView();
     fetchContradictions();
     render();
   } catch (e) {
@@ -502,6 +518,15 @@ function initLens(){
     render();
   };
 }
+function initView(){
+  const sel = document.getElementById('viewSel');
+  sel.value = state.view;
+  sel.onchange = () => {
+    state.view = sel.value;
+    state.level = 'clusters'; state.cluster = null; state.file = null;
+    render();
+  };
+}
 async function fetchContradictions(){
   try {
     const res = await fetch('/api/contradictions');
@@ -509,6 +534,7 @@ async function fetchContradictions(){
     state.contradictions = j.pairs || [];
     const b = document.getElementById('contraBadge');
     if (state.contradictions.length){ b.style.display='inline'; b.textContent = '⚠ ' + state.contradictions.length + ' contradictions'; }
+    markContradictionNodes();
   } catch(e){}
 }
 function clustersWithFiles(){
@@ -518,6 +544,11 @@ function clustersWithFiles(){
   })).filter(c => c.files.length);
 }
 function render(){
+  if (_sim) { _sim.stop(); _sim = null; }
+  if (state.view === 'graph') { renderForce(); }
+  else { renderBubbles(); }
+}
+function renderBubbles(){
   const viz = document.getElementById('viz');
   viz.innerHTML = '';
   const W = viz.clientWidth, H = viz.clientHeight;
@@ -580,6 +611,125 @@ function render(){
         .on('click',()=>clickNode(n));
     });
   renderPanel();
+}
+function renderForce(){
+  const viz = document.getElementById('viz');
+  viz.innerHTML = '';
+  const W = viz.clientWidth || 900, H = viz.clientHeight || 620;
+  const svg = d3.select(viz).append('svg').attr('width', W).attr('height', H);
+  const stats = state.data.stats;
+  document.getElementById('stats').textContent =
+    `${Object.keys(state.data.files).length} notes · ${state.data.mode} mode · graph`;
+  document.getElementById('upBtn').style.display = 'none';
+  document.getElementById('crumb').innerHTML = '<b>All notes</b>';
+  renderLegend();
+
+  const files = state.data.files;
+  const nodes = Object.keys(files).map(f => ({
+    id: f, full: f,
+    name: (files[f].label || f).split('/').pop(),
+    group: files[f].group,
+    chunks: files[f].chunks || 1,
+    r: Math.min(26, 5 + Math.sqrt(files[f].chunks || 1) * 2.6),
+  }));
+  const nodeById = new Map(nodes.map(n => [n.id, n]));
+  const links = (state.data.edges_file || [])
+    .map(e => ({ source: e.source.replace('file::',''), target: e.target.replace('file::',''), weight: e.weight || 0.3 }))
+    .filter(e => nodeById.has(e.source) && nodeById.has(e.target));
+
+  const adj = new Map(nodes.map(n => [n.id, new Set()]));
+  for (const l of links){ adj.get(l.source).add(l.target); adj.get(l.target).add(l.source); }
+
+  const container = svg.append('g');
+
+  const linkSel = container.append('g')
+    .selectAll('line').data(links).join('line')
+    .attr('class', d => 'link' + (d.weight >= 0.55 ? ' strong' : ''))
+    .attr('stroke-width', d => Math.max(0.6, Math.min(4.5, d.weight * 5)));
+
+  const nodeSel = container.append('g')
+    .selectAll('g.node').data(nodes).join('g').attr('class', 'node');
+
+  nodeSel.append('circle')
+    .attr('r', d => d.r)
+    .attr('fill', d => colorOf(d.group))
+    .attr('fill-opacity', .85);
+
+  nodeSel.append('text')
+    .attr('x', d => d.r + 3).attr('y', 4)
+    .text(d => d.name.length > 26 ? d.name.slice(0,25)+'…' : d.name);
+
+  nodeSel
+    .on('mouseenter', (ev, d) => {
+      const nb = adj.get(d.id);
+      nodeSel.classed('dim', n => n.id !== d.id && !nb.has(n.id));
+      nodeSel.classed('highlight', n => n.id === d.id || nb.has(n.id));
+      linkSel.classed('dim', l => !(l.source.id === d.id || l.target.id === d.id));
+      tip.style.display = 'block';
+      tip.innerHTML = '<b>'+esc(d.name)+'</b><br><span style="color:#8b98a8">'+esc(d.full)+'</span><br>'+d.chunks+' chunks · '+esc(d.group);
+    })
+    .on('mousemove', ev => { tip.style.left=(ev.clientX+14)+'px'; tip.style.top=(ev.clientY+14)+'px'; })
+    .on('mouseleave', () => {
+      nodeSel.classed('dim', false).classed('highlight', false);
+      linkSel.classed('dim', false);
+      tip.style.display = 'none';
+    })
+    .on('click', (ev, d) => { ev.stopPropagation(); selectFile(d.full); });
+
+  let sim;
+  const drag = d3.drag()
+    .on('start', (ev, d) => { if(!ev.active) sim.alphaTarget(0.3).restart(); d.fx = d.x; d.fy = d.y; })
+    .on('drag', (ev, d) => { d.fx = ev.x; d.fy = ev.y; })
+    .on('end', (ev, d) => { if(!ev.active) sim.alphaTarget(0); d.fx = ev.x; d.fy = ev.y; });
+  nodeSel.call(drag);
+
+  sim = d3.forceSimulation(nodes)
+    .force('link', d3.forceLink(links).id(d => d.id)
+      .distance(l => 50 + 90 * (1 - l.weight))
+      .strength(l => 0.15 + l.weight * 0.55))
+    .force('charge', d3.forceManyBody().strength(-170).distanceMax(600))
+    .force('center', d3.forceCenter(W/2, H/2))
+    .force('collide', d3.forceCollide().radius(d => d.r + 7))
+    .force('x', d3.forceX(W/2).strength(0.03))
+    .force('y', d3.forceY(H/2).strength(0.03))
+    .on('tick', () => {
+      linkSel
+        .attr('x1', l => l.source.x).attr('y1', l => l.source.y)
+        .attr('x2', l => l.target.x).attr('y2', l => l.target.y);
+      nodeSel.attr('transform', d => `translate(${d.x},${d.y})`);
+    });
+  _sim = sim;
+
+  svg.call(d3.zoom().scaleExtent([0.15, 5]).on('zoom', ev => {
+    container.attr('transform', ev.transform);
+  }));
+
+  markContradictionNodes();
+}
+function markContradictionNodes(){
+  if (state.view !== 'graph') return;
+  const cf = new Set();
+  for (const p of state.contradictions){ cf.add(p.file_path_a); cf.add(p.file_path_b); }
+  d3.selectAll('#viz svg g.node').each(function(d){ d3.select(this).classed('contra', cf.has(d.full)); });
+}
+function selectFile(fname){
+  state.file = fname;
+  const fi = state.data.files[fname] || {};
+  const p = document.getElementById('panel');
+  const cons = contradictionsFor(new Set([fname]));
+  const chunks = state.data.chunks.filter(ch => ch.file === fname);
+  let html = '<h3>'+esc(fname)+'</h3>'
+    + '<div class="empty">'+(fi.chunks||0)+' chunks · '+esc(fi.group||'')+'</div>';
+  if (cons.length){
+    html += '<div style="margin:8px 0"><b style="color:#e6a23c">⚠ Contradictions</b>';
+    for (const c of cons) html += pairHTML(c, fname);
+    html += '</div>';
+  }
+  for (const ch of chunks){
+    html += '<div class="card" style="cursor:default;margin-top:6px"><div><b>'+esc(ch.label||'(untitled)')+'</b></div>'
+      + '<div class="f">'+esc(ch.file)+'</div></div>';
+  }
+  p.innerHTML = html;
 }
 function clickNode(n){
   if (n.kind==='cluster'){ state.level='clustersOf'; state.cluster=n.ref.id; state.file=null; }

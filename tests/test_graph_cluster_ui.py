@@ -172,6 +172,22 @@ class TestServer:
         assert ".join('g')" in html
         assert ".attr('class', 'bubble')" in html
 
+    def test_viewer_has_obsidian_force_graph(self):
+        """The viewer ships an Obsidian-style force-directed mode by default."""
+        from memora.retrieval.graph import render_viewer_html
+        html = render_viewer_html()
+        assert "function renderForce" in html
+        assert "d3.forceSimulation" in html
+        assert "d3.forceLink" in html
+        assert "d3.forceManyBody" in html
+        assert "d3.zoom" in html
+        assert 'id="viewSel"' in html
+        # force graph binds the file-level edges + files from the payload
+        assert "edges_file" in html
+        assert "state.view === 'graph'" in html
+        # bubbles remain as an alternate view
+        assert "function renderBubbles" in html
+
     def test_graph_api(self, live_server):
         data = json.loads(urllib.request.urlopen(live_server + "/api/graph").read())
         assert len(data["files"]) == 6
