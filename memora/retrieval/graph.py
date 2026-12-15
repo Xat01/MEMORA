@@ -407,7 +407,16 @@ _VIEWER_TEMPLATE = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <title>MEMORA — Knowledge Graph</title>
-<script src="https://unpkg.com/d3@7/dist/d3.min.js"></script>
+<script src="/static/d3.min.js"></script>
+<script>
+// Fallback to CDN only if the vendored local copy failed to load
+if (typeof d3 === 'undefined') {
+  var s = document.createElement('script');
+  s.src = 'https://unpkg.com/d3@7/dist/d3.min.js';
+  s.onload = function(){ if (window.__memoraBoot) window.__memoraBoot(); };
+  document.head.appendChild(s);
+}
+</script>
 <style>
 :root { --bg:#0d1117; --panel:#161b22; --line:#232a36; --text:#dbe4ee; --dim:#8b98a8; --accent:#5b8def; }
 * { box-sizing:border-box; }
@@ -460,12 +469,23 @@ const tip = document.getElementById('tip');
 const colorOf = g => PALETTE[[...new Set(Object.values(state.data.files).map(f=>f.group))].sort().indexOf(g) % PALETTE.length] || '#5b8def';
 const esc = s => (s||'').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 
+let _booted = false;
 async function boot(){
-  const res = await fetch('/api/graph');
-  state.data = await res.json();
-  initLens();
-  fetchContradictions();
-  render();
+  if (_booted) return;
+  _booted = true;
+  try {
+    const res = await fetch('/api/graph');
+    if (!res.ok) throw new Error('graph API returned ' + res.status);
+    state.data = await res.json();
+    initLens();
+    fetchContradictions();
+    render();
+  } catch (e) {
+    document.getElementById('viz').innerHTML =
+      '<div class="empty" style="padding:40px;color:#e57373">Failed to load graph: ' +
+      esc(e.message || String(e)) + '</div>';
+    console.error('MEMORA graph boot error:', e);
+  }
 }
 function initLens(){
   const sel = document.getElementById('lensSel');
@@ -530,7 +550,8 @@ function render(){
   const g = svg.append('g');
   const leaves = root.leaves();
   const maxR = d3.max(leaves, d=>d.r) || 40;
-  g.selectAll('g.bubble').data(leaves).join('g.bubble')
+  g.selectAll('g.bubble').data(leaves).join('g')
+    .attr('class', 'bubble')
     .attr('transform', d=>`translate(${d.x},${d.y})`)
     .each(function(d){
       const n = d.data;
@@ -630,7 +651,14 @@ function showChunk(ch){
     + '<div class="card" style="cursor:default;margin-top:10px">Full text is in your vault — open it in Obsidian for the source note.</div>';
 }
 window.addEventListener('resize', ()=>render());
-boot();
+window.__memoraBoot = boot;
+// Boot now if d3 loaded (local vendored copy); otherwise the CDN fallback
+// in <head> calls __memoraBoot() once it finishes loading.
+if (typeof d3 !== 'undefined') { boot(); }
+else {
+  document.getElementById('viz').innerHTML =
+    '<div class="empty" style="padding:40px">Loading d3…</div>';
+}
 </script>
 </body>
 </html>
