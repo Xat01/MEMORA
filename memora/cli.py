@@ -1020,6 +1020,85 @@ def diff(
 
 
 @app.command()
+def backlinks(
+    note: str = typer.Argument(..., help="Note name or vault path (e.g. 'Threat Model' or 'Projects/Threat Model.md')"),
+    json_output: bool = typer.Option(False, "--json", help="Emit JSON"),
+):
+    """Show Obsidian wikilinks: backlinks to a note and its outgoing links."""
+    import json as _json
+    from memora.storage.metadata_store import MetadataStore, wikilink_keys_for_path
+
+    config = get_config_or_exit()
+    store = MetadataStore(db_path=config.sqlite_path)
+
+    def _key(value: str) -> str:
+        q = str(value).strip().replace("\\", "/")
+        if q.lower().endswith(".md"):
+            q = q[:-3]
+        return q.lower()
+
+    files = store.get_all_files()
+    note_key = _key(note)
+    resolved = next((f.path for f in files if _key(f.path) == note_key), None)
+    if resolved is None:
+        stem = note_key.rsplit("/", 1)[-1]
+        resolved = next(
+            (f.path for f in files if _key(f.path).rsplit("/", 1)[-1] == stem),
+            None,
+        )
+
+    backlinks = store.find_backlinks(resolved or note)
+    outgoing = store.get_wikilinks(resolved) if resolved else []
+
+    all_keys = set()
+    for f in files:
+        all_keys.update(wikilink_keys_for_path(f.path))
+    for link in outgoing:
+        link["resolved"] = link["target_key"] in all_keys
+
+    if json_output:
+        console.print(_json.dumps({
+            "note": note,
+            "resolved": resolved,
+            "backlinks": backlinks,
+            "outgoing": outgoing,
+        }, indent=2))
+        raise typer.Exit(0)
+
+    if resolved:
+        console.print(f"[bold]{resolved}[/bold]")
+    else:
+        console.print(
+            f"[yellow]No indexed note matched[/yellow] [bold]{note}[/bold] "
+            "— resolving links by name only."
+        )
+
+    if backlinks:
+        table = Table(title=f"Backlinks ({len(backlinks)})")
+        table.add_column("From", overflow="fold")
+        table.add_column("Line", justify="right")
+        table.add_column("Link", overflow="fold")
+        for b in backlinks:
+            table.add_row(b["source_path"], str(b["line"]), b["target_raw"])
+        console.print(table)
+    else:
+        console.print("[dim]No backlinks.[/dim]")
+
+    if outgoing:
+        table = Table(title=f"Outgoing links ({len(outgoing)})")
+        table.add_column("Line", justify="right")
+        table.add_column("Link", overflow="fold")
+        table.add_column("Target", overflow="fold")
+        table.add_column("Status")
+        for link in outgoing:
+            status = "[green]ok[/green]" if link["resolved"] else "[red]broken[/red]"
+            table.add_row(str(link["line"]), link["target_raw"], link["target_key"], status)
+        console.print(table)
+    elif resolved:
+        console.print("[dim]No outgoing links.[/dim]")
+
+
+@app.command()
 def secrets(
     path: str = typer.Option(None, "--path", help="File or directory to scan (default: the vault)"),
     min_severity: str = typer.Option("low", "--min-severity", help="Minimum severity: info, low, medium, high, critical"),

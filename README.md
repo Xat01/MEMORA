@@ -25,6 +25,7 @@ MEMORA is an open-source, model-independent memory infrastructure that enables A
 - **Memory Resurfacing** - Human memory decays without reinforcement; note stores don't. Every note's *memory strength* decays with an exponential half-life (default 90d). `memora resurface` pulls high-value, high-staleness notes back into attention — ranked by staleness × importance, superseded notes excluded. Also exposed to AI agents via the `resurface_memories` MCP tool ("ask me if these are still true").
 - **Answer Provenance** - Every search result carries a trust trail: source file, index time, embedding model, supersession lineage (`--prov` on CLI; automatically on `search_memory` / `get_context` via MCP). AI agents see exactly where each answer came from — including whether a note was superseded or flagged in a contradiction.
 - **Semantic Graph View** - `memora graph` renders your vault as an interactive knowledge graph in the browser — edges are *semantic similarity* (via ChromaDB ANN, Rust-backed HNSW), not just wikilinks. Works in BM25-only mode using keyword-overlap edges.
+- **Wikilinks & Backlinks** - MEMORA parses Obsidian `[[links]]` (aliases, headings, folders, embeds) at index time and stores them alongside the semantic index. `memora backlinks "Note"` shows which notes link to it and which it links to, with broken-link detection. These are the edges *you* wrote — a real Obsidian link graph, not just similarity.
 - **Full MCP Feature Parity** - Desktop AI agents (Claude Desktop, Cursor, any MCP client) get everything the CLI has: `search_memory` accepts `lens` and `rerank` params, plus new `list_lenses` and `find_contradictions` tools. If you only ever use MEMORA through your AI assistant, nothing is missing.
 - **Optional Rust Accelerator** - Install the `chunker_rs` wheel (`pip install chunker_rs`) for a 2-3x faster indexer on large vaults. Outputs are byte-identical to the Python chunker; MEMORA silently falls back when it's absent. Disable anytime with `MEMORA_DISABLE_RUST=1`.
 - **Incremental Indexing** - Fast hashing detects added, modified, and deleted notes; only processes what changed.
@@ -255,6 +256,7 @@ Restart Claude Desktop, and the hammer icon will immediately turn green with all
 | `memora secrets` | Scan for exposed secrets (API keys, tokens, private keys); matches are masked |
 | `memora secrets --json --fail-on-found` | CI gate: emit JSON and exit 1 when secrets are found |
 | `memora graph` | Render a semantic similarity graph of your vault in the browser |
+| `memora backlinks "Note"` | Show notes that link to a note, plus outgoing links (Obsidian wikilinks) |
 | `memora check-provider` | Verify connection to configured embedding provider |
 | `memora pull-model` | Download embedding model in Ollama |
 | `memora mcp` | Start MCP server (stdio transport for AI clients) |
