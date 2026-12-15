@@ -3,7 +3,7 @@ MEMORA MCP Server
 
 Exposes memory capabilities via Model Context Protocol (MCP).
 Tools: memorize, search_memory, get_context, list_sources, reindex,
-       list_lenses, find_contradictions
+       list_lenses, find_contradictions, knowledge_diff
 """
 
 import logging
@@ -301,7 +301,21 @@ class MemoraMCPServer:
                     vector_search=getattr(mm.hybrid_search, "vector_search", None),
                     keyword_search=mm.hybrid_search.keyword_search,
                 )
-                pairs = detector.detect()[:max(1, min(max_pairs, 50))]
+                all_pairs = detector.detect()
+                pairs = all_pairs[:max(1, min(max_pairs, 50))]
+
+                # Record sightings so knowledge_diff can report "new since X"
+                try:
+                    from memora.memory.contradiction import pair_key as _pk
+                    store = mm.indexer.metadata_store
+                    store.record_sightings([
+                        {"pair_key": _pk(p.chunk_id_a, p.chunk_id_b),
+                         "file_a": p.file_path_a, "file_b": p.file_path_b,
+                         "confidence": p.confidence}
+                        for p in all_pairs
+                    ])
+                except Exception:
+                    pass
 
                 if not pairs:
                     return "No contradictions detected."
@@ -422,6 +436,60 @@ class MemoraMCPServer:
                 return "\n".join(lines)
             except Exception as e:
                 logger.error(f"List supersessions error: {e}")
+                raise ValueError(f"Error: {e}")
+
+        # knowledge_diff tool
+        @self.server.tool()
+        async def knowledge_diff(
+            since: Optional[str] = None,
+        ) -> str:
+            """Report how the vault's knowledge changed.
+
+            With `since` (e.g. "2w", "7d", "12h"): everything recorded in that
+            window. Without: diff against the last stored snapshot (first run
+            creates the baseline). Covers new/changed/vanished notes, new and
+            resolved contradictions, and supersession lineage events.
+            """
+            try:
+                from memora.knowledge_diff import KnowledgeDiffEngine
+
+                store = self.memory_manager.indexer.metadata_store
+                engine = KnowledgeDiffEngine(metadata_store=store)
+                report = (engine.diff_since(since) if since
+                          else engine.diff_against_snapshot(update=True))
+
+                if report.is_baseline:
+                    return ("Baseline snapshot created. Ask me again after more "
+                            "notes are ingested and I can report what changed.")
+
+                lines = [f"Knowledge diff ({report.mode} mode"
+                         + (f", since {report.since_iso}" if report.since_iso else "")
+                         + f") — {report.total_changes} change(s):\n"]
+
+                if report.new_files:
+                    lines.append(f"**New knowledge ({len(report.new_files)}):**")
+                    lines += [f"- {p}" for p in report.new_files[:10]]
+                if report.changed_files:
+                    lines.append(f"**Changed ({len(report.changed_files)}):**")
+                    lines += [f"- {p}" for p in report.changed_files[:10]]
+                if report.vanished_files:
+                    lines.append(f"**Vanished ({len(report.vanished_files)}):**")
+                    lines += [f"- {p}" for p in report.vanished_files[:10]]
+                for c in report.new_contradictions[:5]:
+                    lines.append(f"- New contradiction: {c.get('file_a', '?')} <-> "
+                                 f"{c.get('file_b', '?')}")
+                for r in report.resolved_contradictions[:5]:
+                    lines.append(f"- Resolved: {r.get('resolution')} "
+                                 f"({r.get('pair_key', '')[:50]})")
+                for s in report.new_supersessions[:5]:
+                    lines.append(f"- '{s.get('old_path', '?')}' superseded by "
+                                 f"'{s.get('new_path', '?')}'")
+
+                if report.total_changes == 0:
+                    lines.append("No knowledge changes in this window.")
+                return "\n".join(lines)
+            except Exception as e:
+                logger.error(f"Knowledge diff error: {e}")
                 raise ValueError(f"Error: {e}")
 
     async def run_stdio(self) -> None:

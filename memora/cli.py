@@ -535,6 +535,15 @@ def contradictions(
         pairs = detector.detect()
         progress.update(task, completed=True)
 
+    # Record sightings so `memora diff --since` can report "new since X"
+    from memora.memory.contradiction import pair_key as _pair_key
+    metadata_store.record_sightings([
+        {"pair_key": _pair_key(p.chunk_id_a, p.chunk_id_b),
+         "file_a": p.file_path_a, "file_b": p.file_path_b,
+         "confidence": p.confidence}
+        for p in pairs
+    ])
+
     pairs = pairs[:max_pairs]
 
     if json_output:
@@ -795,6 +804,80 @@ def resolve(
                   f"{resolved_count['d']} dismissed, {resolved_count['s']} skipped")
     if resolved_count["a"] or resolved_count["b"]:
         console.print("[dim]Supersession links recorded — search now prefers the surviving notes.[/dim]")
+
+
+@app.command()
+def diff(
+    since: str = typer.Option(None, "--since", help="Time window, e.g. 2w, 7d, 12h, 30m. Default: since last snapshot"),
+    update: bool = typer.Option(True, "--update/--no-update", help="Save current state as the new snapshot"),
+    json_output: bool = typer.Option(False, "--json", help="Output as JSON"),
+):
+    """Show how your knowledge changed — new/changed/vanished notes, new contradictions, lineage events."""
+    import json as _json
+    from rich.table import Table as _Table
+    from memora.config import get_config
+    from memora.storage.metadata_store import MetadataStore
+    from memora.knowledge_diff import KnowledgeDiffEngine
+
+    config = get_config_or_exit()
+    store = MetadataStore(db_path=config.sqlite_path)
+    engine = KnowledgeDiffEngine(metadata_store=store)
+
+    try:
+        if since:
+            report = engine.diff_since(since)
+        else:
+            report = engine.diff_against_snapshot(update=update)
+    except ValueError as e:
+        console.print(f"[red]{e}[/red]")
+        sys.exit(1)
+
+    if json_output:
+        console.print(_json.dumps(report.to_dict(), indent=2))
+        return
+
+    console.print(f"\n[bold cyan]Knowledge diff[/bold cyan] "
+                  f"[dim]({report.mode} mode{', since ' + report.since_iso if report.since_iso else ''})[/dim]\n")
+
+    if report.is_baseline:
+        console.print("[yellow]No previous snapshot — baseline created.[/yellow]")
+        console.print("[dim]Run `memora diff` again after working on your vault to see changes.[/dim]")
+        return
+
+    def _section(title, items, style, fmt=None):
+        if not items:
+            return
+        console.print(f"\n[bold {style}]{title} ({len(items)})[/bold {style}]")
+        for item in items[:15]:
+            if fmt:
+                console.print(f"  {fmt(item)}")
+            else:
+                console.print(f"  • {item}")
+        if len(items) > 15:
+            console.print(f"  [dim]... and {len(items) - 15} more[/dim]")
+
+    _section("New knowledge", report.new_files, "green")
+    _section("Changed knowledge", report.changed_files, "blue")
+    _section("Vanished knowledge", report.vanished_files, "red")
+
+    _section("New contradictions", report.new_contradictions, "yellow",
+             lambda c: f"⚠ {c.get('file_a', '?')}  ↔  {c.get('file_b', '?')}"
+                       f"  [dim](confidence {c.get('confidence', 0):.0%})[/dim]")
+
+    _section("Resolved contradictions", report.resolved_contradictions, "green",
+             lambda r: f"✓ {r.get('pair_key', '?')[:60]}  →  {r.get('resolution', '?')}")
+
+    _section("Supersession events", report.new_supersessions, "magenta",
+             lambda s: f"↷ {s.get('old_path', '?')}"
+                       f"  [dim]superseded by[/dim]  {s.get('new_path', '?')}")
+
+    if report.total_changes == 0:
+        console.print("\n[green]No knowledge changes in this window.[/green]")
+    else:
+        console.print(f"\n[bold]{report.summary_line()}[/bold]")
+
+    if not since and update and not report.is_baseline:
+        console.print("[dim]Snapshot updated. Use --no-update to diff without saving.[/dim]")
 
 
 @app.command()

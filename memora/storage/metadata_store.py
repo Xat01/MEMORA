@@ -6,6 +6,7 @@ Tracks files, chunks, and enables incremental indexing.
 """
 
 import hashlib
+import json
 import sqlite3
 import time
 from contextlib import contextmanager
@@ -145,6 +146,19 @@ class MetadataStore:
                         CHECK (resolution IN ('a_over_b', 'b_over_a', 'dismiss')),
                     created_at INTEGER NOT NULL
                 );
+
+                -- Contradiction sightings: history of detected pairs, so
+                -- knowledge diffs can report "new contradictions since X".
+                CREATE TABLE IF NOT EXISTS contradiction_sightings (
+                    pair_key TEXT PRIMARY KEY,
+                    file_a TEXT NOT NULL,
+                    file_b TEXT NOT NULL,
+                    confidence REAL NOT NULL DEFAULT 0,
+                    first_seen INTEGER NOT NULL,
+                    last_seen INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_sightings_first_seen
+                    ON contradiction_sightings(first_seen);
             """)
 
     @contextmanager
@@ -474,6 +488,71 @@ class MetadataStore:
                 "DELETE FROM contradiction_resolutions WHERE pair_key = ?",
                 (pair_key,))
             return cur.rowcount > 0
+
+    # =========================================================================
+    # Contradiction Sightings (history for knowledge diff)
+    # =========================================================================
+
+    def record_sightings(self, pairs: list[dict], now_ms: Optional[int] = None) -> None:
+        """
+        Upsight detected contradiction pairs.
+
+        pairs: list of dicts with pair_key, file_a, file_b, confidence.
+        first_seen is preserved for known keys; last_seen always refreshed.
+        """
+        if not pairs:
+            return
+        now = int(now_ms if now_ms is not None else time.time() * 1000)
+        with self._conn() as conn:
+            conn.executemany("""
+                INSERT INTO contradiction_sightings
+                    (pair_key, file_a, file_b, confidence, first_seen, last_seen)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(pair_key) DO UPDATE SET
+                    confidence = excluded.confidence,
+                    last_seen = excluded.last_seen
+            """, [(p["pair_key"], p["file_a"], p["file_b"],
+                   float(p.get("confidence", 0)), now, now) for p in pairs])
+
+    def sightings_since(self, since_ms: int) -> list[dict]:
+        """Contradiction pairs first seen at/after `since_ms` (epoch ms)."""
+        with self._conn() as conn:
+            rows = conn.execute("""
+                SELECT pair_key, file_a, file_b, confidence, first_seen, last_seen
+                FROM contradiction_sightings
+                WHERE first_seen >= ?
+                ORDER BY first_seen DESC
+            """, (since_ms,)).fetchall()
+            return [dict(r) for r in rows]
+
+    def all_sightings(self) -> list[dict]:
+        """Every recorded contradiction sighting."""
+        with self._conn() as conn:
+            rows = conn.execute("""
+                SELECT pair_key, file_a, file_b, confidence, first_seen, last_seen
+                FROM contradiction_sightings
+                ORDER BY first_seen DESC
+            """).fetchall()
+            return [dict(r) for r in rows]
+
+    # =========================================================================
+    # Knowledge Snapshots (for `memora diff`)
+    # =========================================================================
+
+    def get_snapshot(self) -> Optional[dict]:
+        """Last stored knowledge snapshot (JSON), or None."""
+        raw = self.get_meta("knowledge_snapshot")
+        if not raw:
+            return None
+        try:
+            return json.loads(raw)
+        except (ValueError, TypeError):
+            return None
+
+    def save_snapshot(self, snapshot: dict) -> None:
+        """Persist a knowledge snapshot (JSON) under index_meta."""
+        self.set_meta("knowledge_snapshot", json.dumps(snapshot, ensure_ascii=False))
+        self.set_meta("knowledge_snapshot_at", str(int(time.time() * 1000)))
 
     def keyword_search_with_filters(self, query: str, k: int = 10,
                                     file_paths: Optional[list[str]] = None,
