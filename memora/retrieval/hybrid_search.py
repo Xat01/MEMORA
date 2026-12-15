@@ -4,7 +4,7 @@ MEMORA Hybrid Search
 Combines keyword (BM25) and semantic (vector) search using Reciprocal Rank Fusion (RRF).
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional, List, Dict, Any
 
 from memora.retrieval.keyword_search import KeywordSearch, KeywordResult
@@ -29,6 +29,7 @@ class SearchResult:
     vector_score: Optional[float] = None     # Cosine similarity
     rrf_score: float = 0.0                   # Combined RRF score
     source: str = "hybrid"                   # "keyword", "vector", or "hybrid"
+    provenance: Dict[str, Any] = field(default_factory=dict)  # trust trail (see provenance.py)
     superseded_by: Optional[List[str]] = None  # Files that replace this one (temporal lineage)
 
     @property

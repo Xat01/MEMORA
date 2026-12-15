@@ -4,6 +4,8 @@ MEMORA MCP Server
 Exposes memory capabilities via Model Context Protocol (MCP).
 Tools: memorize, search_memory, get_context, list_sources, reindex,
        list_lenses, find_contradictions, knowledge_diff, resurface_memories
+       All search results carry provenance (source file, index time,
+       embedding model, supersession lineage).
 """
 
 import logging
@@ -85,6 +87,26 @@ class MemoraMCPServer:
             self._memory_manager = MemoryManager()
         return self._memory_manager
 
+    @property
+    def _memora_version(self) -> str:
+        try:
+            from memora import __version__
+            return __version__
+        except Exception:
+            return "unknown"
+
+    def _enrich_with_provenance(self, results) -> None:
+        """Best-effort provenance attachment (never breaks a search)."""
+        try:
+            from memora.retrieval.provenance import ProvenanceEnricher
+            store = self.memory_manager.indexer.metadata_store
+            ProvenanceEnricher(
+                metadata_store=store,
+                memora_version=self._memora_version,
+            ).enrich(results)
+        except Exception as e:
+            logger.debug(f"Provenance enrichment skipped: {e}")
+
     def _register_tools(self) -> None:
         """Register all MCP tools using MCP 2.3.0 API."""
 
@@ -143,6 +165,9 @@ class MemoraMCPServer:
                 if not results:
                     return "No results found"
 
+                # Attach full provenance (source, index time, model, lineage)
+                self._enrich_with_provenance(results)
+
                 # Format results
                 lines = [f"Found {len(results)} results for: '{query}'\n"]
                 for i, r in enumerate(results, 1):
@@ -166,7 +191,13 @@ class MemoraMCPServer:
                     content_preview = r.content[:200] + "..." if len(r.content) > 200 else r.content
 
                     lines.append(f"**{i}.** [{source_info}] ({score_info}){lineage}")
-                    lines.append(f"    {content_preview}\n")
+                    lines.append(f"    {content_preview}")
+
+                    prov = getattr(r, "provenance", None)
+                    if prov:
+                        from memora.retrieval.provenance import ProvenanceEnricher
+                        lines.append(f"    [provenance] {ProvenanceEnricher.format_line(prov)}")
+                    lines.append("")
 
                 return "\n".join(lines)
             except Exception as e:
@@ -200,6 +231,18 @@ class MemoraMCPServer:
                 if not result["context"]:
                     return result["message"]
 
+                # Provenance footer: one trust line per source chunk
+                chunks = result.get("chunks") or []
+                if chunks and isinstance(chunks[0], dict) and "result" not in chunks[0]:
+                    # manager returns dicts with SearchResult payloads under key
+                    pass
+                try:
+                    raw_results = result.get("_results") or []
+                    if raw_results:
+                        self._enrich_with_provenance(raw_results)
+                except Exception:
+                    raw_results = []
+
                 response = (
                     f"Context for: '{topic}'\n"
                     f"{result['message']}\n"
@@ -207,6 +250,14 @@ class MemoraMCPServer:
                     f"---\n\n"
                     f"{result['context']}"
                 )
+
+                if raw_results:
+                    from memora.retrieval.provenance import ProvenanceEnricher
+                    prov_lines = [ProvenanceEnricher.format_line(r.provenance)
+                                  for r in raw_results if getattr(r, "provenance", None)]
+                    if prov_lines:
+                        response += ("\n\n---\nProvenance:\n"
+                                     + "\n".join(f"- {p}" for p in prov_lines))
 
                 return response
             except Exception as e:
