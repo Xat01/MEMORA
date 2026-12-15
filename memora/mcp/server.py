@@ -3,7 +3,7 @@ MEMORA MCP Server
 
 Exposes memory capabilities via Model Context Protocol (MCP).
 Tools: memorize, search_memory, get_context, list_sources, reindex,
-       list_lenses, find_contradictions, knowledge_diff
+       list_lenses, find_contradictions, knowledge_diff, resurface_memories
 """
 
 import logging
@@ -490,6 +490,45 @@ class MemoraMCPServer:
                 return "\n".join(lines)
             except Exception as e:
                 logger.error(f"Knowledge diff error: {e}")
+                raise ValueError(f"Error: {e}")
+
+        # resurface_memories tool
+        @self.server.tool()
+        async def resurface_memories(
+            limit: int = 5,
+            min_age_days: float = 60.0,
+        ) -> str:
+            """Surface stale but valuable notes the user hasn't touched lately.
+
+            Memory strength decays with a 90-day half-life since the note was
+            last indexed. Returns the highest-staleness × importance notes —
+            good candidates to ask the user "is this still true?".
+            """
+            try:
+                from memora.memory.resurfacing import ResurfacingEngine
+
+                store = self.memory_manager.indexer.metadata_store
+                engine = ResurfacingEngine(metadata_store=store)
+                items = engine.resurface(
+                    limit=max(1, min(limit, 25)),
+                    min_age_days=max(1.0, float(min_age_days)))
+
+                if not items:
+                    return "Nothing stale enough to resurface — memory is fresh."
+
+                lines = [f"{len(items)} note(s) worth revisiting "
+                         "(low strength = untouched longer):\n"]
+                for i, item in enumerate(items, 1):
+                    lines.append(
+                        f"**{i}.** {item.path}\n"
+                        f"   strength {item.strength:.0%} | age {item.age_days:.0f}d | "
+                        f"{item.chunk_count} chunks"
+                        + (f" | sections: {', '.join(item.heading_sample)}"
+                           if item.heading_sample else ""))
+                lines.append("\nConsider asking the user whether these notes are still accurate.")
+                return "\n".join(lines)
+            except Exception as e:
+                logger.error(f"Resurface error: {e}")
                 raise ValueError(f"Error: {e}")
 
     async def run_stdio(self) -> None:

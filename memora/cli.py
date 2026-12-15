@@ -807,6 +807,61 @@ def resolve(
 
 
 @app.command()
+def resurface(
+    limit: int = typer.Option(10, "--limit", "-n", help="Number of notes to surface"),
+    min_age: str = typer.Option("60d", "--min-age", help="Minimum untouched age, e.g. 30d, 6m, 1y"),
+    half_life: float = typer.Option(90.0, "--half-life", help="Days for memory strength to halve"),
+    include_superseded: bool = typer.Option(False, "--include-superseded", help="Include notes already superseded"),
+    json_output: bool = typer.Option(False, "--json", help="Output as JSON"),
+):
+    """Surface stale but valuable notes you haven't touched — 'still true?'."""
+    import json as _json
+    import re as _re
+    from memora.config import get_config
+    from memora.storage.metadata_store import MetadataStore
+    from memora.memory.resurfacing import ResurfacingEngine
+
+    config = get_config_or_exit()
+    store = MetadataStore(db_path=config.sqlite_path)
+
+    # Duration with month/year support: 30d, 6w, 3mo, 1y
+    _unit_ms = {"d": 86_400_000, "w": 604_800_000,
+                "mo": 2_592_000_000, "y": 31_536_000_000}
+    m = _re.match(r"^\s*(\d+(?:\.\d+)?)\s*(d|w|mo|y)?\s*$", (min_age or "").lower())
+    if not m:
+        console.print(f"[red]Invalid --min-age: {min_age!r}. "
+                      "Use forms like 30d, 6w, 3mo, 1y.[/red]")
+        sys.exit(1)
+    min_age_days = (float(m.group(1)) * _unit_ms[m.group(2) or "d"]) / 86_400_000
+
+    engine = ResurfacingEngine(metadata_store=store,
+                               half_life_days=half_life)
+    items = engine.resurface(limit=limit, min_age_days=min_age_days,
+                             include_superseded=include_superseded)
+
+    if json_output:
+        console.print(_json.dumps([i.to_dict() for i in items], indent=2))
+        return
+
+    if not items:
+        console.print("[green]Nothing stale enough to resurface. Your memory is fresh.[/green]")
+        return
+
+    console.print(f"\n[bold cyan]Resurface[/bold cyan] "
+                  f"[dim](half-life {half_life:.0f}d, min age {min_age_days:.0f}d)[/dim]\n")
+    for i, item in enumerate(items, 1):
+        bar = "█" * int(item.strength * 10) + "░" * (10 - int(item.strength * 10))
+        console.print(f"[bold]#{i}[/bold] [dim]strength[/dim] [{bar}] "
+                      f"{item.strength:.0%}  [dim]({item.age_days:.0f}d old)[/dim]")
+        console.print(f"    [link]{item.path}[/link]")
+        if item.heading_sample:
+            console.print(f"    [dim]sections: {', '.join(item.heading_sample)}[/dim]")
+        console.print("")
+
+    console.print("[dim]Strength decays with a half-life — low strength + high importance = revisit first.[/dim]")
+
+
+@app.command()
 def diff(
     since: str = typer.Option(None, "--since", help="Time window, e.g. 2w, 7d, 12h, 30m. Default: since last snapshot"),
     update: bool = typer.Option(True, "--update/--no-update", help="Save current state as the new snapshot"),
