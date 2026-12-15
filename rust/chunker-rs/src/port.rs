@@ -337,8 +337,16 @@ impl Chunker {
             return text.to_string();
         }
 
-        // Try to break at sentence boundary
-        let overlap_region = &text[text.len() - overlap_chars..];
+        // Find a UTF-8 char boundary at or before text.len() - overlap_chars
+        // to avoid slicing in the middle of a multi-byte character.
+        let target = text.len() - overlap_chars;
+        let safe_start = text
+            .char_indices()
+            .filter(|(i, _)| *i <= target)
+            .last()
+            .map_or(0, |(i, _)| i);
+        let overlap_region = &text[safe_start..];
+
         let sentences: Vec<_> = self.split_sentences(overlap_region);
         if sentences.len() > 1 {
             return sentences.last().unwrap().trim().to_string();

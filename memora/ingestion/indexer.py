@@ -72,8 +72,10 @@ class Indexer:
         self.vault_reader = vault_reader or VaultReader()
         self.chunker = chunker or Chunker()
 
-        # Embedding-free mode (EMBEDDING_PROVIDER=none): keyword-only via FTS5
-        if self.config and self.config.embeddings_disabled:
+        # Embedding-free mode (EMBEDDING_PROVIDER=none): keyword-only via FTS5.
+        # Only applies when no explicit provider was passed — an explicitly
+        # injected provider (tests, custom embedders) always wins.
+        if embedding_provider is None and self.config and self.config.embeddings_disabled:
             self.embedding_provider = None
             logger.info("Embedding-free mode enabled: BM25 keyword search only (no vector store)")
 

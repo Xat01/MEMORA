@@ -35,26 +35,40 @@ MEMORA is an open-source, model-independent memory infrastructure that enables A
 
 ## 🚀 Installation
 
-### Option 1: Using `uv` (Recommended — Fastest)
+### Option 1: Install as a global command (Recommended)
+
+Install once with [`pipx`](https://pipx.pypa.io) or [`uv tool`](https://docs.astral.sh/uv/concepts/tools/), then just type `memora` from anywhere — no venv activation, no `cd` into the repo:
+
+```bash
+# With pipx (isolates MEMORA in its own env, exposes `memora` on PATH)
+pipx install git+https://github.com/Xat01/MEMORA.git@TestRe
+
+# Or with uv
+uv tool install git+https://github.com/Xat01/MEMORA.git@TestRe
+```
+
+Config + data live in a per-user directory (no repo checkout needed):
+- **Windows:** `%LOCALAPPDATA%\MEMORA`
+- **macOS:** `~/Library/Application Support/MEMORA`
+- **Linux:** `~/.local/share/memora` (or `~/.memora`)
+
+Then: `memora init` → `memora ingest` → `memora search "query"`.
+
+### Option 2: Using `uv` in a repo checkout (Development)
 
 [uv](https://github.com/astral-sh/uv) provides instant virtualenv creation and package management.
 
 ```bash
-# Clone the repository
 git clone https://github.com/Xat01/MEMORA.git
 cd MEMORA
 
-# Create virtual environment and install dependencies in seconds
 uv venv
 uv pip install -e .
 ```
 
-Or install globally as an isolated CLI tool with `uv`:
-```bash
-uv tool install git+https://github.com/Xat01/MEMORA.git@TestRe
-```
+Run with `uv run memora <command>` or activate the venv first.
 
-### Option 2: Using `pip`
+### Option 3: Using `pip`
 
 ```bash
 # Install directly from Git branch

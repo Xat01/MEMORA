@@ -150,6 +150,9 @@ LOG_LEVEL=INFO
 LOG_FILE=./logs/memora.log
 """
 
+    # Ensure the target directory exists (user_data_dir starts empty on fresh installs)
+    env_path.parent.mkdir(parents=True, exist_ok=True)
+
     if not env_path.exists():
         if example_path.exists():
             content = example_path.read_text(encoding="utf-8")

@@ -328,6 +328,17 @@ class Doctor:
             return
 
         provider_name = getattr(self.config, "embedding_provider", "ollama")
+
+        # Embedding-free mode: keyword search only, no provider to check
+        if getattr(self.config, "embeddings_disabled", False):
+            self.report.add_check(CheckResult(
+                name="Embedding Provider",
+                status=CheckStatus.PASS,
+                message="Embedding-free mode active (BM25 keyword search only)",
+                details={"provider": "none"},
+            ))
+            return
+
         if provider_name != "ollama":
             try:
                 provider = self._create_provider()
@@ -617,6 +628,16 @@ class Doctor:
                 status=CheckStatus.FAIL,
                 message="Configuration not available",
                 remediation="Fix configuration first"
+            ))
+            return
+
+        # Embedding-free mode: no pipeline to check
+        if getattr(self.config, "embeddings_disabled", False):
+            self.report.add_check(CheckResult(
+                name="Embedding Pipeline",
+                status=CheckStatus.PASS,
+                message="Skipped — embedding-free mode (BM25 keyword search only)",
+                details={"provider": "none"},
             ))
             return
 
