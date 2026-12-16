@@ -141,6 +141,7 @@ class MemoryManager:
         return {
             "context": context,
             "chunks": [r.to_dict() for r in chunks_used],
+            "_results": chunks_used,  # live SearchResult objects (provenance enrichment)
             "total_chars": total_chars,
             "chunk_count": len(chunks_used),
             "message": f"Retrieved {len(chunks_used)} relevant chunks",

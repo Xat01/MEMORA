@@ -22,6 +22,8 @@ MEMORA is an open-source, model-independent memory infrastructure that enables A
 - **Contradiction Detection** - `memora contradictions` scans your vault for notes that likely conflict (negation flips, opposing terms, numeric mismatches) and surfaces them with confidence scores. Works in both embedding and keyword-only modes.
 - **Query-Aware Reranking** - Optional `--rerank lexical` boosts results whose content actually matches your query terms (exact, early-position, and phrase matches). Zero dependencies; optional neural cross-encoder used automatically if `sentence-transformers` is installed.
 - **Knowledge Diff** - `memora diff --since 2w` is a changelog for your *knowledge*, not your files: what's new, what changed, what vanished, which contradictions appeared or got resolved, which notes superseded which. Snapshot mode and time-window mode; also available to AI agents via the `knowledge_diff` MCP tool.
+- **Memory Resurfacing** - Human memory decays without reinforcement; note stores don't. Every note's *memory strength* decays with an exponential half-life (default 90d). `memora resurface` pulls high-value, high-staleness notes back into attention — ranked by staleness × importance, superseded notes excluded. Also exposed to AI agents via the `resurface_memories` MCP tool ("ask me if these are still true").
+- **Answer Provenance** - Every search result carries a trust trail: source file, index time, embedding model, supersession lineage (`--prov` on CLI; automatically on `search_memory` / `get_context` via MCP). AI agents see exactly where each answer came from — including whether a note was superseded or flagged in a contradiction.
 - **Semantic Graph View** - `memora graph` renders your vault as an interactive knowledge graph in the browser — edges are *semantic similarity* (via ChromaDB ANN, Rust-backed HNSW), not just wikilinks. Works in BM25-only mode using keyword-overlap edges.
 - **Full MCP Feature Parity** - Desktop AI agents (Claude Desktop, Cursor, any MCP client) get everything the CLI has: `search_memory` accepts `lens` and `rerank` params, plus new `list_lenses` and `find_contradictions` tools. If you only ever use MEMORA through your AI assistant, nothing is missing.
 - **Optional Rust Accelerator** - Install the `chunker_rs` wheel (`pip install chunker_rs`) for a 2-3x faster indexer on large vaults. Outputs are byte-identical to the Python chunker; MEMORA silently falls back when it's absent. Disable anytime with `MEMORA_DISABLE_RUST=1`.
@@ -227,9 +229,11 @@ Restart Claude Desktop, and the hammer icon will immediately turn green with all
 | `memora search "query"` | Search knowledge using hybrid retrieval |
 | `memora search "q" --lens research` | Search through a lens (code-review, research, journaling, decision-log) |
 | `memora search "q" --rerank lexical` | Re-rank results by query-term relevance |
+| `memora search "q" --prov` | Show provenance: source, index time, embedding model, supersession lineage |
 | `memora contradictions` | Find notes that likely contradict each other |
 | `memora diff --since 2w` | Knowledge changelog: new/changed/vanished notes, new contradictions, lineage events |
 | `memora diff` | Diff against last snapshot (first run creates baseline) |
+| `memora resurface` | Surface stale but valuable notes you haven't touched — "still true?" |
 | `memora graph` | Render a semantic similarity graph of your vault in the browser |
 | `memora check-provider` | Verify connection to configured embedding provider |
 | `memora pull-model` | Download embedding model in Ollama |
