@@ -157,7 +157,8 @@ class Indexer:
                         num_chunks = self._index_file(vault_file)
                         stats.files_indexed += 1
                         stats.chunks_created += num_chunks
-                        stats.embeddings_generated += num_chunks
+                        if self.embedding_provider is not None:
+                            stats.embeddings_generated += num_chunks
                     except Exception as e:
                         error_msg = f"Error indexing {vault_file.path}: {e}"
                         stats.errors.append(error_msg)

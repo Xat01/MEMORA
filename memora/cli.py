@@ -290,6 +290,7 @@ def search(
     lens: str = typer.Option(None, "--lens", help="Search lens: all, code-review, research, journaling, decision-log"),
     rerank: str = typer.Option(None, "--rerank", help="Reranker: lexical, cross-encoder, none"),
     show_metadata: bool = typer.Option(False, "--meta", help="Show metadata"),
+    show_provenance: bool = typer.Option(False, "--prov", help="Show provenance (index time, model, lineage)"),
 ):
     """Search indexed knowledge using hybrid (keyword + vector) search."""
     config = get_config_or_exit()
@@ -335,6 +336,17 @@ def search(
                                        tags=tags, lens=lens, rerank=rerank)
         progress.update(task, completed=True)
 
+        # Attach full provenance (source, index time, model, lineage)
+        if show_provenance:
+            try:
+                from memora.retrieval.provenance import ProvenanceEnricher
+                ProvenanceEnricher(
+                    metadata_store=metadata_store,
+                    memora_version="unknown",
+                ).enrich(results)
+            except Exception as e:
+                console.print(f"[dim]Provenance enrichment skipped: {e}[/dim]")
+
     if lens:
         console.print(f"[dim]Lens: {lens}[/dim]")
     if rerank:
@@ -371,6 +383,16 @@ def search(
 
         if show_metadata:
             console.print(f"  [dim]chunk_id: {result.chunk_id} | index: {result.chunk_index}[/dim]")
+
+        if show_provenance:
+            from memora.retrieval.provenance import ProvenanceEnricher
+            if getattr(result, "provenance", None):
+                line = ProvenanceEnricher.format_line(result.provenance)
+                style = "bold red" if (result.provenance.get("superseded_by")
+                                       or result.provenance.get("contradiction_flagged")) else "dim"
+                console.print(f"  [{style}]prov: {line}[/{style}]")
+            else:
+                console.print("  [dim]prov: unavailable[/dim]")
 
         console.print()
 
