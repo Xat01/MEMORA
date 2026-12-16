@@ -295,6 +295,20 @@ class MetadataStore:
             """, (safe_query, k)).fetchall()
             return [dict(row) for row in rows]
 
+    def get_all_fts_chunks(self, limit: int = 5000) -> list[dict]:
+        """
+        Get all indexed chunks with content (no query required).
+
+        Returns list of dicts with: chunk_id, content, heading_path, file_path
+        """
+        with self._conn() as conn:
+            rows = conn.execute("""
+                SELECT chunk_id, content, heading_path, file_path
+                FROM chunks_fts
+                LIMIT ?
+            """, (limit,)).fetchall()
+            return [dict(row) for row in rows]
+
     def keyword_search_with_filters(self, query: str, k: int = 10,
                                     file_paths: Optional[list[str]] = None,
                                     tags: Optional[list[str]] = None) -> list[dict]:

@@ -2,7 +2,8 @@
 MEMORA MCP Server
 
 Exposes memory capabilities via Model Context Protocol (MCP).
-Tools: memorize, search_memory, get_context, list_sources, reindex
+Tools: memorize, search_memory, get_context, list_sources, reindex,
+       list_lenses, find_contradictions
 """
 
 import logging
@@ -38,6 +39,8 @@ class SearchMemoryParams(BaseModel):
     mode: str = Field(default="hybrid", description="Search mode: hybrid, keyword, or vector")
     file_paths: Optional[List[str]] = Field(default=None, description="Filter by file paths")
     tags: Optional[List[str]] = Field(default=None, description="Filter by tags")
+    lens: Optional[str] = Field(default=None, description="Search lens: all, code-review, research, journaling, decision-log")
+    rerank: Optional[str] = Field(default=None, description="Reranker: lexical, cross-encoder, or none")
 
 
 class GetContextParams(BaseModel):
@@ -46,6 +49,8 @@ class GetContextParams(BaseModel):
     k: int = Field(default=5, description="Number of chunks", ge=1, le=20)
     mode: str = Field(default="hybrid", description="Search mode")
     max_chars: int = Field(default=3000, description="Maximum context characters", ge=500, le=10000)
+    lens: Optional[str] = Field(default=None, description="Search lens: all, code-review, research, journaling, decision-log")
+    rerank: Optional[str] = Field(default=None, description="Reranker: lexical, cross-encoder, or none")
 
 
 class ListSourcesParams(BaseModel):
@@ -114,8 +119,16 @@ class MemoraMCPServer:
             mode: str = "hybrid",
             file_paths: Optional[List[str]] = None,
             tags: Optional[List[str]] = None,
+            lens: Optional[str] = None,
+            rerank: Optional[str] = None,
         ) -> str:
-            """Search memory using hybrid search."""
+            """Search memory using hybrid search.
+
+            Use `lens` to view results through a workflow preset
+            (all, code-review, research, journaling, decision-log) and
+            `rerank` ("lexical") to boost results whose content matches
+            the query terms.
+            """
             try:
                 results = self.memory_manager.search(
                     query=query,
@@ -123,6 +136,8 @@ class MemoraMCPServer:
                     mode=mode,
                     file_paths=file_paths,
                     tags=tags,
+                    lens=lens,
+                    rerank=rerank,
                 )
 
                 if not results:
@@ -159,14 +174,21 @@ class MemoraMCPServer:
             k: int = 5,
             mode: str = "hybrid",
             max_chars: int = 3000,
+            lens: Optional[str] = None,
+            rerank: Optional[str] = None,
         ) -> str:
-            """Get formatted context for a topic."""
+            """Get formatted context for a topic.
+
+            Supports the same `lens` and `rerank` options as search_memory.
+            """
             try:
                 result = self.memory_manager.get_context(
                     topic=topic,
                     k=k,
                     mode=mode,
                     max_chars=max_chars,
+                    lens=lens,
+                    rerank=rerank,
                 )
 
                 if not result["context"]:
@@ -237,6 +259,57 @@ class MemoraMCPServer:
                 return response
             except Exception as e:
                 logger.error(f"Reindex error: {e}")
+                raise ValueError(f"Error: {e}")
+
+        # list_lenses tool
+        @self.server.tool()
+        async def list_lenses() -> str:
+            """List available search lenses that can be passed to search_memory."""
+            try:
+                from memora.retrieval.lenses import list_lenses as _lenses
+
+                listing = _lenses()
+                lines = ["Available lenses (pass as `lens` to search_memory):\n"]
+                for name, desc in listing.items():
+                    lines.append(f"- **{name}**: {desc}")
+                return "\n".join(lines)
+            except Exception as e:
+                logger.error(f"List lenses error: {e}")
+                raise ValueError(f"Error: {e}")
+
+        # find_contradictions tool
+        @self.server.tool()
+        async def find_contradictions(
+            max_pairs: int = 10,
+        ) -> str:
+            """Scan the vault for notes that likely contradict each other.
+
+            Returns pairs of chunks with a confidence score and the signals
+            detected (negation flips, opposing terms, numeric mismatches).
+            """
+            try:
+                from memora.memory.contradiction import ContradictionDetector
+
+                mm = self.memory_manager
+                detector = ContradictionDetector(
+                    vector_search=getattr(mm.hybrid_search, "vector_search", None),
+                    keyword_search=mm.hybrid_search.keyword_search,
+                )
+                pairs = detector.detect()[:max(1, min(max_pairs, 50))]
+
+                if not pairs:
+                    return "No contradictions detected."
+
+                lines = [f"Found {len(pairs)} potential contradiction(s):\n"]
+                for i, p in enumerate(pairs, 1):
+                    lines.append(f"**{i}.** confidence {p.confidence:.0%}"
+                                 + (f" | similarity {p.similarity:.2f}" if p.similarity else ""))
+                    lines.append(f"  A [{p.file_path_a}]: {p.content_a[:150]}...")
+                    lines.append(f"  B [{p.file_path_b}]: {p.content_b[:150]}...")
+                    lines.append(f"  signals: {', '.join(p.signals)}\n")
+                return "\n".join(lines)
+            except Exception as e:
+                logger.error(f"Find contradictions error: {e}")
                 raise ValueError(f"Error: {e}")
 
     async def run_stdio(self) -> None:

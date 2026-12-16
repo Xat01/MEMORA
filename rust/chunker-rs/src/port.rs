@@ -62,7 +62,10 @@ impl Chunker {
             header_pattern: Regex::new(r"(?m)^(#{1,6})\s+(.+)$").unwrap(),
             code_block_pattern: Regex::new(r"(?s)```[\s\S]*?```").unwrap(),
             paragraph_pattern: Regex::new(r"\n\s*\n").unwrap(),
-            sentence_pattern: Regex::new(r"(?<=[.!?])\s+").unwrap(),
+            // NOTE: std `regex` crate has no lookbehind; emulate Python's
+            // `(?<=[.!?])\s+` split by matching punctuation + whitespace and
+            // keeping the punctuation via the capture group.
+            sentence_pattern: Regex::new(r"([.!?])\s+").unwrap(),
         }
     }
 
@@ -222,10 +225,25 @@ impl Chunker {
         chunks
     }
 
+    /// Split text by sentences, keeping sentence-ending punctuation attached
+    /// (equivalent to Python's `re.split(r"(?<=[.!?])\s+", text)`).
+    fn split_sentences<'a>(&self, text: &'a str) -> Vec<&'a str> {
+        let mut parts: Vec<&str> = Vec::new();
+        let mut last = 0usize;
+        for m in self.sentence_pattern.find_iter(text) {
+            let end = m.end();
+            parts.push(&text[last..end]);
+            last = end;
+        }
+        parts.push(&text[last..]);
+        parts
+    }
+
     /// Split text by sentences when it exceeds chunk size.
     fn split_by_sentences(&self, text: &str, heading_path: &str, base_offset: i64) -> Vec<TextChunk> {
-        let sentences: Vec<_> = self.sentence_pattern
-            .split(text)
+        let sentences: Vec<_> = self
+            .split_sentences(text)
+            .into_iter()
             .map(|s| s.trim())
             .filter(|s| !s.is_empty())
             .collect();
@@ -321,7 +339,7 @@ impl Chunker {
 
         // Try to break at sentence boundary
         let overlap_region = &text[text.len() - overlap_chars..];
-        let sentences: Vec<_> = self.sentence_pattern.split(overlap_region).collect();
+        let sentences: Vec<_> = self.split_sentences(overlap_region);
         if sentences.len() > 1 {
             return sentences.last().unwrap().trim().to_string();
         }

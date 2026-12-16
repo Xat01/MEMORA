@@ -10,6 +10,16 @@ from rich.table import Table
 from rich.panel import Panel
 from rich.progress import Progress, SpinnerColumn, TextColumn
 
+# Windows consoles default to a legacy codepage (cp1252) that cannot render
+# Unicode spinner/emoji glyphs used by rich. Reconfigure to UTF-8 with a safe
+# fallback so CLI output never crashes on encoding (best-effort, Python 3.7+).
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except (ValueError, OSError):
+            pass
+
 from memora.config import get_config, MemoraConfig
 
 app = typer.Typer(
@@ -545,6 +555,66 @@ def contradictions(
         snippet_b = (p.content_b or "")[:150].replace("\n", " ")
         console.print(f"     {snippet_b}...")
         console.print(f"  [yellow]signals:[/yellow] {', '.join(p.signals)}\n")
+
+
+@app.command()
+def graph(
+    max_nodes: int = typer.Option(300, "--max-nodes", help="Maximum nodes to render"),
+    output: Path = typer.Option(None, "--output", "-o", help="Output HTML path (default: auto-open browser)"),
+    open_browser: bool = typer.Option(True, "--open/--no-open", help="Open the graph in the browser"),
+):
+    """Render a semantic similarity graph of your vault in the browser."""
+    import webbrowser
+    import tempfile
+    from memora.config import get_config
+    from memora.storage.metadata_store import MetadataStore
+    from memora.retrieval.keyword_search import KeywordSearch
+    from memora.retrieval.graph import GraphBuilder, render_html
+
+    config = get_config_or_exit()
+    metadata_store = MetadataStore(db_path=config.sqlite_path)
+    keyword_search = KeywordSearch(metadata_store=metadata_store)
+
+    vector_search = None
+    if not config.embeddings_disabled:
+        try:
+            from memora.storage.vector_store import VectorStore
+            from memora.retrieval.vector_search import VectorSearch
+            vector_store = VectorStore(persist_path=str(config.chroma_path))
+            embedding_provider = _get_embedding_provider(config)
+            vector_search = VectorSearch(vector_store=vector_store,
+                                         embedding_provider=embedding_provider)
+        except Exception:
+            vector_search = None
+
+    with Progress(
+        SpinnerColumn(),
+        TextColumn("[progress.description]{task.description}"),
+        console=console,
+    ) as progress:
+        task = progress.add_task("Building semantic graph...", total=None)
+        builder = GraphBuilder(vector_search=vector_search, keyword_search=keyword_search,
+                               max_nodes=max_nodes)
+        g = builder.build()
+        html = render_html(g)
+        progress.update(task, completed=True)
+
+    stats = g.stats
+    console.print(f"[green]Graph built:[/green] {stats['nodes']} nodes, "
+                  f"{stats['edges']} edges across {stats['files']} files")
+
+    if output is None:
+        out_path = Path(tempfile.gettempdir()) / "memora_graph.html"
+    else:
+        out_path = output
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    out_path.write_text(html, encoding="utf-8")
+    console.print(f"[dim]Saved to {out_path}[/dim]")
+
+    if open_browser:
+        webbrowser.open(f"file://{out_path}")
+        console.print("[bold]Opened in browser.[/bold]")
 
 
 @app.command()
