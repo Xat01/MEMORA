@@ -1,0 +1,29 @@
+[package]
+name = "keyword-search-ffi"
+version = "0.1.0"
+edition = "2021"
+description = "C-compatible FFI bridge for memora.retrieval.keyword_search"
+license = "MIT"
+rust-version = "1.80"
+
+[lib]
+name = "keyword_search_ffi"
+crate-type = ["cdylib", "staticlib"]
+
+[dependencies]
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+once_cell = "1.19"
+rusqlite = { version = "0.31", features = ["modern_sqlite", "bundled", "functions", "extra_check"] }
+
+# Python bindings (optional) - use local pyo3 to avoid workspace conflicts
+pyo3 = { version = "0.30", features = ["extension-module", "abi3-py39"], optional = true }
+
+[build-dependencies]
+cbindgen = { version = "0.26", optional = true }
+
+[features]
+default = []
+headers = ["cbindgen"]
+python = ["pyo3"]

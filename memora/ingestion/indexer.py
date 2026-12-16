@@ -5,15 +5,18 @@ Coordinates the ingestion pipeline: vault reading -> chunking -> embedding -> st
 Handles incremental indexing with change detection.
 """
 
+import logging
 import time
 from dataclasses import dataclass
 from typing import Optional, Callable
 
 from memora.config import get_config
+
+logger = logging.getLogger("memora.indexer")
 from memora.ingestion.vault_reader import VaultReader, VaultFile
 from memora.ingestion.chunker import Chunker, TextChunk, chunk_vault_file
 from memora.embeddings.base import EmbeddingProvider
-from memora.embeddings.ollama_provider import OllamaProvider
+from memora.embeddings import get_default_provider
 from memora.storage.metadata_store import MetadataStore, FileRecord, ChunkRecord, compute_hash, generate_chunk_id
 from memora.storage.vector_store import VectorStore
 
@@ -65,9 +68,14 @@ class Indexer:
         # Initialize components
         self.metadata_store = metadata_store or MetadataStore()
         self.vector_store = vector_store or VectorStore()
-        self.embedding_provider = embedding_provider or OllamaProvider()
+        self.embedding_provider = embedding_provider or get_default_provider()
         self.vault_reader = vault_reader or VaultReader()
         self.chunker = chunker or Chunker()
+
+        # Embedding-free mode (EMBEDDING_PROVIDER=none): keyword-only via FTS5
+        if self.config and self.config.embeddings_disabled:
+            self.embedding_provider = None
+            logger.info("Embedding-free mode enabled: BM25 keyword search only (no vector store)")
 
         # Progress callback: callback(message, current, total)
         self.progress_callback = progress_callback
@@ -77,6 +85,11 @@ class Indexer:
 
     def _verify_embedding_config(self) -> None:
         """Verify embedding model matches stored configuration."""
+        if self.embedding_provider is None:
+            self.metadata_store.set_meta("embedding_model", "none")
+            self.metadata_store.set_meta("embedding_dimensions", "0")
+            return
+
         stored_model = self.metadata_store.get_meta("embedding_model")
         stored_dims = self.metadata_store.get_meta("embedding_dimensions")
 
@@ -130,9 +143,10 @@ class Indexer:
             if to_delete:
                 self._report_progress(f"Processing {len(to_delete)} deletions...", 0, len(to_delete))
                 for i, path in enumerate(to_delete):
+                    chunks = self.metadata_store.get_chunks_by_file(path)
                     self._delete_file(path)
                     stats.files_deleted += 1
-                    stats.chunks_deleted += len(self.metadata_store.get_chunks_by_file(path))
+                    stats.chunks_deleted += len(chunks)
                     self._report_progress(f"Deleted {path}", i + 1, len(to_delete))
 
             # Step 4: Process new/modified files
@@ -140,11 +154,11 @@ class Indexer:
                 self._report_progress(f"Indexing {len(to_index)} files...", 0, len(to_index))
                 for i, vault_file in enumerate(to_index):
                     try:
-                        self._index_file(vault_file)
+                        num_chunks = self._index_file(vault_file)
                         stats.files_indexed += 1
-                        chunks = self.metadata_store.get_chunks_by_file(vault_file.path)
-                        stats.chunks_created += len(chunks)
-                        stats.embeddings_generated += len(chunks)
+                        stats.chunks_created += num_chunks
+                        if self.embedding_provider is not None:
+                            stats.embeddings_generated += num_chunks
                     except Exception as e:
                         error_msg = f"Error indexing {vault_file.path}: {e}"
                         stats.errors.append(error_msg)
@@ -221,26 +235,32 @@ class Indexer:
 
         return to_index, to_delete
 
-    def _index_file(self, vault_file: VaultFile) -> None:
-        """Index a single vault file."""
+    def _index_file(self, vault_file: VaultFile) -> int:
+        """Index a single vault file. Returns chunk count."""
         # Chunk the file
         chunks = chunk_vault_file(vault_file, self.chunker)
+
+        # Clean up existing chunks for this file if updating
+        old_chunks = self.metadata_store.get_chunks_by_file(vault_file.path)
+        if old_chunks:
+            old_ids = [c.vector_id for c in old_chunks]
+            if self.embedding_provider is not None:
+                try:
+                    self.vector_store.delete(old_ids)
+                except Exception:
+                    pass
+            self.metadata_store.delete_chunks_by_file(vault_file.path)
 
         if not chunks:
             # Empty file - still track it
             self._update_file_record(vault_file, [])
-            return
-
-        # Generate embeddings
-        chunk_texts = [chunk.text for chunk in chunks]
-        embedding_result = self.embedding_provider.generate_embeddings(chunk_texts)
+            return 0
 
         # Store in metadata and vector stores
         chunk_records = []
         vector_ids = []
-        embeddings = embedding_result.embeddings
 
-        for i, (chunk, embedding) in enumerate(zip(chunks, embeddings)):
+        for i, chunk in enumerate(chunks):
             vector_id = generate_chunk_id(vault_file.path, i)
             vector_ids.append(vector_id)
 
@@ -259,32 +279,40 @@ class Indexer:
             )
             chunk_records.append(chunk_record)
 
-            # Update metadata store
-            self.metadata_store.upsert_chunk(chunk_record)
+        # Batch write chunks to metadata store in a single transaction
+        self.metadata_store.batch_upsert_chunks(chunk_records)
 
-            # Update FTS5
-            self.metadata_store.upsert_fts(
-                vector_id, chunk.text, chunk.heading_path, vault_file.path
+        # Batch write FTS5 entries in a single transaction
+        fts_entries = [
+            (cr.id, chunk.text, chunk.heading_path, vault_file.path)
+            for cr, chunk in zip(chunk_records, chunks)
+        ]
+        self.metadata_store.batch_upsert_fts(fts_entries)
+
+        # Batch add to vector store (skipped in embedding-free mode)
+        if self.embedding_provider is not None:
+            chunk_texts = [chunk.text for chunk in chunks]
+            embedding_result = self.embedding_provider.generate_embeddings(chunk_texts)
+            embeddings = embedding_result.embeddings
+
+            metadatas = [{
+                "file_path": vault_file.path,
+                "chunk_index": i,
+                "heading_path": chunk.heading_path,
+                "token_count": chunk.token_count,
+                "tags": ",".join(vault_file.tags),
+            } for i, chunk in enumerate(chunks)]
+
+            self.vector_store.add(
+                ids=vector_ids,
+                embeddings=embeddings,
+                metadatas=metadatas,
+                documents=chunk_texts,
             )
-
-        # Batch add to vector store
-        metadatas = [{
-            "file_path": vault_file.path,
-            "chunk_index": i,
-            "heading_path": chunk.heading_path,
-            "token_count": chunk.token_count,
-            "tags": ",".join(vault_file.tags),
-        } for i, chunk in enumerate(chunks)]
-
-        self.vector_store.add(
-            ids=vector_ids,
-            embeddings=embeddings,
-            metadatas=metadatas,
-            documents=chunk_texts,
-        )
 
         # Update file record
         self._update_file_record(vault_file, chunk_records)
+        return len(chunk_records)
 
     def _update_file_record(self, vault_file: VaultFile, chunks: list[ChunkRecord]) -> None:
         """Update file record in metadata store."""
@@ -308,8 +336,8 @@ class Indexer:
         chunks = self.metadata_store.get_chunks_by_file(path)
         vector_ids = [c.vector_id for c in chunks]
 
-        # Delete from vector store
-        if vector_ids:
+        # Delete from vector store (skipped in embedding-free mode)
+        if vector_ids and self.embedding_provider is not None:
             self.vector_store.delete(vector_ids)
 
         # Delete from metadata store
@@ -328,7 +356,11 @@ class Indexer:
     def get_status(self) -> dict:
         """Get current index status."""
         stats = self.metadata_store.get_index_stats()
-        stats["vector_count"] = self.vector_store.count()
+        if self.embedding_provider is not None:
+            stats["vector_count"] = self.vector_store.count()
+        else:
+            stats["vector_count"] = 0
+            stats["mode"] = "keyword-only (BM25, no embeddings)"
         return stats
 
     def search_keyword(self, query: str, k: int = 10) -> list[dict]:
@@ -339,6 +371,9 @@ class Indexer:
                      embedding_provider: Optional[EmbeddingProvider] = None) -> list[dict]:
         """Vector search via vector store."""
         provider = embedding_provider or self.embedding_provider
+        if provider is None:
+            raise RuntimeError("Vector search unavailable: embedding provider is disabled "
+                               "(EMBEDDING_PROVIDER=none). Use keyword search instead.")
         result = provider.generate_embeddings([query])
         query_embedding = result.embeddings[0]
 

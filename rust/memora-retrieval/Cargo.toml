@@ -1,0 +1,42 @@
+[package]
+name = "memora-retrieval"
+version = "0.1.0"
+edition = "2021"
+description = "MEMORA Hybrid Search - Rust port with FFI bindings"
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "memora_retrieval"
+crate-type = ["cdylib", "rlib", "staticlib"]
+
+[dependencies]
+# FFI / C bindings
+libc = "0.2"
+thiserror = "1.0"
+# pyo3 for Python bindings
+pyo3 = { version = "0.30", features = ["extension-module", "abi3-py39"] }
+# Serialization for data transfer
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+# Cross-platform paths
+camino = "1.1"
+# SQLite for keyword search
+rusqlite = { version = "0.31", features = ["bundled"] }
+# HTTP client for embedding providers
+reqwest = { version = "0.12", features = ["json", "blocking"] }
+# Async runtime (for reqwest)
+tokio = { version = "1.0", features = ["rt-multi-thread", "macros"] }
+
+# Workspace dependencies (when available)
+# memora-config = { path = "../memora-config-rs" }
+# memora-storage = { path = "../memora-storage" }
+
+[build-dependencies]
+pyo3-build-config = "0.30"
+bindgen = { version = "0.69", optional = true }
+
+[features]
+default = ["python"]
+python = ["pyo3/extension-module"]
+ffi = []  # C-compatible FFI only
+bindgen = ["dep:bindgen"]  # Enable bindgen for FFI header generation (requires libclang)

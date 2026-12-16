@@ -7,7 +7,7 @@ BM25 full-text search using SQLite FTS5.
 from dataclasses import dataclass
 from typing import Optional, List
 
-from memora.storage.metadata_store import MetadataStore
+from memora.storage.metadata_store import MetadataStore, _escape_fts5_query
 from memora.config import get_config
 
 
@@ -87,26 +87,14 @@ class KeywordSearch:
         """
         Prepare query for FTS5.
 
-        FTS5 supports:
-        - "term" - exact phrase
-        - "term*" - prefix match
-        - "term1 term2" - AND (both terms)
-        - "term1 OR term2" - OR
-        - "term1 NOT term2" - NOT
-        - "column:term" - column-specific
+        Always escapes special characters to prevent FTS5 syntax errors,
+        then builds a safe OR query with prefix matching for recall.
         """
-        # Simple approach: split on whitespace, add prefix wildcard
-        # for better recall
-        terms = query.strip().split()
-        if not terms:
+        safe_query = _escape_fts5_query(query)
+        if not safe_query:
             return ""
 
-        # If query already contains FTS5 operators, use as-is
-        fts_operators = {"AND", "OR", "NOT", "*", '"', ":", "-"}
-        if any(op in query for op in fts_operators):
-            return query
-
-        # Otherwise, create OR query with prefix matching
+        terms = safe_query.split()
         fts_terms = [f"{term}*" for term in terms]
         return " OR ".join(fts_terms)
 

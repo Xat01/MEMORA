@@ -1,0 +1,170 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "C:\\Users\\sa595\\Desktop\\MEMORA",
+  "unit": "memora/retrieval/keyword_search.py",
+  "language": "python",
+  "kind": "pyo3",
+  "crate_name": "keyword-search-rs",
+  "exports": [
+    {
+      "name": "KeywordSearch",
+      "file": "memora/retrieval/keyword_search.py",
+      "line": 25,
+      "params": [
+        {
+          "name": "metadata_store",
+          "ts_type": "MetadataStore | undefined",
+          "optional": true,
+          "rest": false,
+          "default": "None"
+        }
+      ],
+      "returns": "KeywordSearch",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    },
+    {
+      "name": "search",
+      "file": "memora/retrieval/keyword_search.py",
+      "line": 33,
+      "params": [
+        {
+          "name": "self",
+          "ts_type": "KeywordSearch",
+          "optional": false,
+          "rest": false
+        },
+        {
+          "name": "query",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false
+        },
+        {
+          "name": "k",
+          "ts_type": "int",
+          "optional": true,
+          "rest": false,
+          "default": "10"
+        },
+        {
+          "name": "file_paths",
+          "ts_type": "string[] | undefined",
+          "optional": true,
+          "rest": false,
+          "default": "None"
+        }
+      ],
+      "returns": "KeywordResult[]",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    },
+    {
+      "name": "search_with_context",
+      "file": "memora/retrieval/keyword_search.py",
+      "line": 113,
+      "params": [
+        {
+          "name": "self",
+          "ts_type": "KeywordSearch",
+          "optional": false,
+          "rest": false
+        },
+        {
+          "name": "query",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false
+        },
+        {
+          "name": "k",
+          "ts_type": "int",
+          "optional": true,
+          "rest": false,
+          "default": "10"
+        },
+        {
+          "name": "context_chars",
+          "ts_type": "int",
+          "optional": true,
+          "rest": false,
+          "default": "200"
+        }
+      ],
+      "returns": "KeywordResult[]",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    },
+    {
+      "name": "_prepare_query",
+      "file": "memora/retrieval/keyword_search.py",
+      "line": 86,
+      "params": [
+        {
+          "name": "self",
+          "ts_type": "KeywordSearch",
+          "optional": false,
+          "rest": false
+        },
+        {
+          "name": "query",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "string",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    }
+  ],
+  "classes": [
+    {
+      "name": "KeywordResult",
+      "file": "memora/retrieval/keyword_search.py",
+      "line": 14,
+      "fields": [
+        { "name": "chunk_id", "type": "string" },
+        { "name": "content", "type": "string" },
+        { "name": "heading_path", "type": "string" },
+        { "name": "file_path", "type": "string" },
+        { "name": "rank", "type": "float" },
+        { "name": "score", "type": "float" }
+      ],
+      "methods": [],
+      "is_dataclass": true,
+      "is_frozen": false
+    },
+    {
+      "name": "KeywordSearch",
+      "file": "memora/retrieval/keyword_search.py",
+      "line": 25,
+      "fields": [
+        { "name": "metadata_store", "type": "MetadataStore" }
+      ],
+      "methods": [
+        { "name": "search", "is_async": false },
+        { "name": "search_with_context", "is_async": false },
+        { "name": "_prepare_query", "is_async": false }
+      ],
+      "is_dataclass": false,
+      "is_frozen": false
+    }
+  ],
+  "js_only": [
+    {
+      "name": "MetadataStore",
+      "file": "memora/storage/metadata_store.py",
+      "line": 46,
+      "reason": "external dependency from memora.storage, not part of keyword_search unit"
+    }
+  ]
+}

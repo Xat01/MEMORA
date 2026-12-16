@@ -1,0 +1,79 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "C:\\Users\\sa595\\Desktop\\MEMORA",
+  "unit": "memora/storage/",
+  "language": "python",
+  "kind": "pyo3",
+  "crate_name": "memora-storage",
+  "exports": [
+    {
+      "name": "compute_hash",
+      "file": "memora/storage/metadata_store.py",
+      "line": 339,
+      "params": [
+        {
+          "name": "content",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "string",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    },
+    {
+      "name": "generate_chunk_id",
+      "file": "memora/storage/metadata_store.py",
+      "line": 344,
+      "params": [
+        {
+          "name": "file_path",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false
+        },
+        {
+          "name": "chunk_index",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "string",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    }
+  ],
+  "classes": [],
+  "js_only": [
+    {
+      "name": "FileRecord",
+      "file": "memora/storage/metadata_store.py",
+      "line": 20,
+      "reason": "class: decorated with `@dataclass`, public class attribute `content_hash`, public class attribute `frontmatter_hash`, public class attribute `indexed_at`, public class attribute `mtime`, public class attribute `path`, public class attribute `size`, public class attribute `status`"
+    },
+    {
+      "name": "ChunkRecord",
+      "file": "memora/storage/metadata_store.py",
+      "line": 32,
+      "reason": "class: decorated with `@dataclass`, public class attribute `chunk_hash`, public class attribute `chunk_index`, public class attribute `created_at`, public class attribute `end_char`, public class attribute `file_path`, public class attribute `heading_path`, public class attribute `id`, public class attribute `start_char`, public class attribute `token_count`, public class attribute `vector_id`"
+    },
+    {
+      "name": "MetadataStore",
+      "file": "memora/storage/metadata_store.py",
+      "line": 46,
+      "reason": "class: public attribute `config`, public attribute `db_path`"
+    },
+    {
+      "name": "VectorStore",
+      "file": "memora/storage/vector_store.py",
+      "line": 14,
+      "reason": "class: `@property` method `client`, `@property` method `collection`, public attribute `collection_name`, public attribute `config`, public attribute `persist_path`"
+    }
+  ]
+}

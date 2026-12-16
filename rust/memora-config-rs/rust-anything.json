@@ -1,0 +1,269 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "C:\\Users\\sa595\\Desktop\\MEMORA",
+  "unit": "memora/",
+  "language": "python",
+  "kind": "pyo3",
+  "crate_name": "memora-config-rs",
+  "exports": [
+    {
+      "name": "get_config_or_exit",
+      "file": "memora/cli.py",
+      "line": 57,
+      "params": [],
+      "returns": "MemoraConfig",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    },
+    {
+      "name": "find_project_root",
+      "file": "memora/config.py",
+      "line": 44,
+      "params": [
+        {
+          "name": "start",
+          "ts_type": "Path | undefined",
+          "optional": true,
+          "rest": false,
+          "default": "None"
+        }
+      ],
+      "returns": "Path",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    },
+    {
+      "name": "resolve_path",
+      "file": "memora/config.py",
+      "line": 58,
+      "params": [
+        {
+          "name": "path",
+          "ts_type": "Path",
+          "optional": false,
+          "rest": false
+        },
+        {
+          "name": "base",
+          "ts_type": "Path",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "Path",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    },
+    {
+      "name": "discover_obsidian_vaults",
+      "file": "memora/config.py",
+      "line": 76,
+      "params": [
+        {
+          "name": "search_paths",
+          "ts_type": "Path[] | undefined",
+          "optional": true,
+          "rest": false,
+          "default": "None"
+        },
+        {
+          "name": "max_depth",
+          "ts_type": "int",
+          "optional": true,
+          "rest": false,
+          "default": "3"
+        }
+      ],
+      "returns": "Path[]",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    },
+    {
+      "name": "create_config_class",
+      "file": "memora/config.py",
+      "line": 130,
+      "params": [
+        {
+          "name": "project_root",
+          "ts_type": "Path",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "unknown",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    },
+    {
+      "name": "get_config",
+      "file": "memora/config.py",
+      "line": 356,
+      "params": [],
+      "returns": "_MemoraConfig",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    },
+    {
+      "name": "set_config",
+      "file": "memora/config.py",
+      "line": 364,
+      "params": [
+        {
+          "name": "config",
+          "ts_type": "_MemoraConfig",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "undefined",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    },
+    {
+      "name": "load_config",
+      "file": "memora/config.py",
+      "line": 370,
+      "params": [
+        {
+          "name": "project_root",
+          "ts_type": "Path",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "unknown",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    },
+    {
+      "name": "run_doctor",
+      "file": "memora/diagnostics.py",
+      "line": 789,
+      "params": [
+        {
+          "name": "config",
+          "ts_type": "MemoraConfig | undefined",
+          "optional": true,
+          "rest": false,
+          "default": "None"
+        },
+        {
+          "name": "verbose",
+          "ts_type": "boolean",
+          "optional": true,
+          "rest": false,
+          "default": "False"
+        },
+        {
+          "name": "json_output",
+          "ts_type": "boolean",
+          "optional": true,
+          "rest": false,
+          "default": "False"
+        }
+      ],
+      "returns": "DoctorReport",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    }
+  ],
+  "classes": [],
+  "js_only": [
+    {
+      "name": "init",
+      "file": "memora/cli.py",
+      "line": 76,
+      "reason": "decorated with `@app.command`"
+    },
+    {
+      "name": "status",
+      "file": "memora/cli.py",
+      "line": 177,
+      "reason": "decorated with `@app.command`"
+    },
+    {
+      "name": "ingest",
+      "file": "memora/cli.py",
+      "line": 221,
+      "reason": "decorated with `@app.command`"
+    },
+    {
+      "name": "search",
+      "file": "memora/cli.py",
+      "line": 273,
+      "reason": "decorated with `@app.command`"
+    },
+    {
+      "name": "check_provider",
+      "file": "memora/cli.py",
+      "line": 352,
+      "reason": "decorated with `@app.command`"
+    },
+    {
+      "name": "check_ollama",
+      "file": "memora/cli.py",
+      "line": 402,
+      "reason": "decorated with `@app.command`"
+    },
+    {
+      "name": "pull_model",
+      "file": "memora/cli.py",
+      "line": 408,
+      "reason": "decorated with `@app.command`"
+    },
+    {
+      "name": "mcp",
+      "file": "memora/cli.py",
+      "line": 442,
+      "reason": "decorated with `@app.command`"
+    },
+    {
+      "name": "doctor",
+      "file": "memora/cli.py",
+      "line": 472,
+      "reason": "decorated with `@app.command`"
+    },
+    {
+      "name": "CheckStatus",
+      "file": "memora/diagnostics.py",
+      "line": 31,
+      "reason": "class: inherits from Enum, public class attribute `FAIL`, public class attribute `PASS`, public class attribute `SKIP`, public class attribute `WARN`"
+    },
+    {
+      "name": "CheckResult",
+      "file": "memora/diagnostics.py",
+      "line": 65,
+      "reason": "class: decorated with `@dataclass`, public class attribute `details`, public class attribute `message`, public class attribute `name`, public class attribute `remediation`, public class attribute `status`"
+    },
+    {
+      "name": "DoctorReport",
+      "file": "memora/diagnostics.py",
+      "line": 75,
+      "reason": "class: `@property` method `exit_code`, `@property` method `overall_status`, decorated with `@dataclass`, public class attribute `checks`, public class attribute `config_path`, public class attribute `platform`, public class attribute `python_version`"
+    },
+    {
+      "name": "Doctor",
+      "file": "memora/diagnostics.py",
+      "line": 112,
+      "reason": "class: public attribute `config`, public attribute `report`, public attribute `verbose`"
+    }
+  ]
+}

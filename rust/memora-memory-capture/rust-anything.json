@@ -1,0 +1,75 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "C:\\Users\\sa595\\Desktop\\MEMORA",
+  "unit": "memora/memory/capture.py",
+  "language": "python",
+  "kind": "pyo3",
+  "crate_name": "memora-memory-capture",
+  "exports": [
+    {
+      "name": "MemoryCapture.memorize",
+      "file": "memora/memory/capture.py",
+      "line": 52,
+      "params": [
+        { "name": "self", "ts_type": "MemoryCapture", "optional": false, "rest": false },
+        { "name": "content", "ts_type": "string", "optional": false, "rest": false },
+        { "name": "tags", "ts_type": "string[] | undefined", "optional": true, "rest": false, "default": "None" },
+        { "name": "source", "ts_type": "string | undefined", "optional": true, "rest": false, "default": "None" },
+        { "name": "heading_path", "ts_type": "string", "optional": false, "rest": false, "default": "\"Captured Knowledge\"" }
+      ],
+      "returns": "CaptureResult",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    },
+    {
+      "name": "MemoryCapture.memorize_structured",
+      "file": "memora/memory/capture.py",
+      "line": 183,
+      "params": [
+        { "name": "self", "ts_type": "MemoryCapture", "optional": false, "rest": false },
+        { "name": "title", "ts_type": "string", "optional": false, "rest": false },
+        { "name": "content", "ts_type": "string", "optional": false, "rest": false },
+        { "name": "tags", "ts_type": "string[] | undefined", "optional": true, "rest": false, "default": "None" },
+        { "name": "source", "ts_type": "string | undefined", "optional": true, "rest": false, "default": "None" }
+      ],
+      "returns": "CaptureResult",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    },
+    {
+      "name": "MemoryCapture.capture_conversation",
+      "file": "memora/memory/capture.py",
+      "line": 201,
+      "params": [
+        { "name": "self", "ts_type": "MemoryCapture", "optional": false, "rest": false },
+        { "name": "messages", "ts_type": "{role: string, content: string}[]", "optional": false, "rest": false },
+        { "name": "tags", "ts_type": "string[] | undefined", "optional": true, "rest": false, "default": "None" },
+        { "name": "session_id", "ts_type": "string | undefined", "optional": true, "rest": false, "default": "None" }
+      ],
+      "returns": "CaptureResult",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    }
+  ],
+  "classes": [],
+  "js_only": [
+    {
+      "name": "CaptureResult",
+      "file": "memora/memory/capture.py",
+      "line": 21,
+      "reason": "class: decorated with `@dataclass`, public class attribute `chunk_count`, public class attribute `chunk_ids`, public class attribute `message`, public class attribute `success`"
+    },
+    {
+      "name": "MemoryCapture",
+      "file": "memora/memory/capture.py",
+      "line": 30,
+      "reason": "class: public attribute `chunker`, public attribute `config`, public attribute `embedding_provider`, public attribute `metadata_store`, public attribute `vector_store`"
+    }
+  ]
+}

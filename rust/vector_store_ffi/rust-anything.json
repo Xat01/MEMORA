@@ -1,0 +1,246 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "C:\\Users\\sa595\\Desktop\\MEMORA",
+  "unit": "memora/storage/",
+  "language": "python",
+  "kind": "ffi",
+  "crate_name": "vector_store_ffi",
+  "crate_path": "rust/vector_store_ffi",
+  "exports": [
+    {
+      "name": "VectorStore",
+      "file": "memora/storage/vector_store.py",
+      "line": 14,
+      "type": "class",
+      "methods": [
+        {
+          "name": "__init__",
+          "params": [
+            {"name": "persist_path", "type": "Optional[str]", "optional": true},
+            {"name": "collection_name", "type": "str", "optional": true, "default": "\"memora_vault\""}
+          ],
+          "returns": "None"
+        },
+        {
+          "name": "add",
+          "params": [
+            {"name": "ids", "type": "list[str]"},
+            {"name": "embeddings", "type": "list[list[float]]"},
+            {"name": "metadatas", "type": "list[dict]"},
+            {"name": "documents", "type": "list[str]"}
+          ],
+          "returns": "None"
+        },
+        {
+          "name": "query",
+          "params": [
+            {"name": "query_embeddings", "type": "list[list[float]]"},
+            {"name": "k", "type": "int", "optional": true, "default": "10"},
+            {"name": "where", "type": "Optional[dict]", "optional": true},
+            {"name": "where_document", "type": "Optional[dict]", "optional": true}
+          ],
+          "returns": "dict"
+        },
+        {
+          "name": "get",
+          "params": [
+            {"name": "ids", "type": "list[str]"}
+          ],
+          "returns": "dict"
+        },
+        {
+          "name": "delete",
+          "params": [
+            {"name": "ids", "type": "list[str]"}
+          ],
+          "returns": "None"
+        },
+        {
+          "name": "delete_by_metadata",
+          "params": [
+            {"name": "where", "type": "dict"}
+          ],
+          "returns": "None"
+        },
+        {
+          "name": "count",
+          "params": [],
+          "returns": "int"
+        },
+        {
+          "name": "peek",
+          "params": [
+            {"name": "limit", "type": "int", "optional": true, "default": "10"}
+          ],
+          "returns": "dict"
+        },
+        {
+          "name": "update_metadata",
+          "params": [
+            {"name": "ids", "type": "list[str]"},
+            {"name": "metadatas", "type": "list[dict]"}
+          ],
+          "returns": "None"
+        },
+        {
+          "name": "reset",
+          "params": [],
+          "returns": "None"
+        },
+        {
+          "name": "get_collection_info",
+          "params": [],
+          "returns": "dict"
+        }
+      ]
+    }
+  ],
+  "type_mappings": {
+    "str": "char*",
+    "int": "int32_t",
+    "float": "double",
+    "list[str]": "char**",
+    "list[list[float]]": "double**",
+    "list[dict]": "char**",
+    "dict": "char*",
+    "Optional[str]": "char*",
+    "Optional[dict]": "char*",
+    "Optional[int]": "int32_t"
+  },
+  "ownership_rules": {
+    "VectorStoreHandle": {
+      "owner": "caller",
+      "free_fn": "vector_store_free",
+      "thread_safe": true,
+      "description": "Opaque handle to VectorStore instance. Created by vector_store_create, freed by vector_store_free."
+    },
+    "QueryResultsHandle": {
+      "owner": "caller",
+      "free_fn": "vector_store_query_results_free",
+      "thread_safe": false,
+      "description": "Opaque handle to query results. Created by vector_store_query/vector_store_get/vector_store_peek, freed by vector_store_query_results_free."
+    },
+    "input_strings": {
+      "owner": "caller",
+      "free_fn": "none",
+      "description": "All input strings (config, ids, metadata JSON, documents) are owned by caller and NOT freed by library."
+    },
+    "output_strings": {
+      "owner": "library",
+      "free_fn": "vector_store_free_string",
+      "description": "Strings returned by library (CollectionInfo fields, error messages) must be freed by caller."
+    },
+    "input_embeddings": {
+      "owner": "caller",
+      "free_fn": "none",
+      "description": "Embedding arrays passed to vector_store_add/vector_store_query are owned by caller."
+    }
+  },
+  "error_handling": {
+    "strategy": "Result",
+    "description": "All FFI functions return VectorStoreErrorCode (0 = success). On error, VectorStoreResult.message contains allocated error string. No panics cross FFI boundary.",
+    "error_codes": {
+      "0": "SUCCESS",
+      "1": "INVALID_ARGUMENT",
+      "2": "NOT_INITIALIZED",
+      "3": "CHROMADB_ERROR",
+      "4": "SERIALIZATION_ERROR",
+      "5": "OUT_OF_MEMORY",
+      "6": "INVALID_HANDLE",
+      "7": "COLLECTION_NOT_FOUND",
+      "8": "INVALID_UTF8"
+    },
+    "panic_policy": "catch_unwind",
+    "description_panic": "All FFI entry points wrapped in catch_unwind to convert panics to error codes."
+  },
+  "ffi_functions": [
+    {
+      "name": "vector_store_create",
+      "signature": "VectorStoreHandle vector_store_create(const VectorStoreConfig* config, VectorStoreResult* result)",
+      "thread_safe": true
+    },
+    {
+      "name": "vector_store_free",
+      "signature": "void vector_store_free(VectorStoreHandle handle, VectorStoreResult* result)",
+      "thread_safe": true
+    },
+    {
+      "name": "vector_store_add",
+      "signature": "void vector_store_add(VectorStoreHandle handle, const char** ids, const double** embeddings, size_t embedding_dim, const char** metadatas, const char** documents, size_t count, VectorStoreResult* result)",
+      "thread_safe": true
+    },
+    {
+      "name": "vector_store_query",
+      "signature": "void vector_store_query(VectorStoreHandle handle, const QueryParams* params, QueryResultsHandle* results, VectorStoreResult* result)",
+      "thread_safe": true
+    },
+    {
+      "name": "vector_store_query_results_free",
+      "signature": "void vector_store_query_results_free(QueryResultsHandle handle)",
+      "thread_safe": true
+    },
+    {
+      "name": "vector_store_get",
+      "signature": "void vector_store_get(VectorStoreHandle handle, const char** ids, size_t count, QueryResultsHandle* results, VectorStoreResult* result)",
+      "thread_safe": true
+    },
+    {
+      "name": "vector_store_delete",
+      "signature": "void vector_store_delete(VectorStoreHandle handle, const char** ids, size_t count, VectorStoreResult* result)",
+      "thread_safe": true
+    },
+    {
+      "name": "vector_store_delete_by_metadata",
+      "signature": "void vector_store_delete_by_metadata(VectorStoreHandle handle, const char* where_filter, VectorStoreResult* result)",
+      "thread_safe": true
+    },
+    {
+      "name": "vector_store_count",
+      "signature": "size_t vector_store_count(VectorStoreHandle handle, VectorStoreResult* result)",
+      "thread_safe": true
+    },
+    {
+      "name": "vector_store_peek",
+      "signature": "void vector_store_peek(VectorStoreHandle handle, int limit, QueryResultsHandle* results, VectorStoreResult* result)",
+      "thread_safe": true
+    },
+    {
+      "name": "vector_store_update_metadata",
+      "signature": "void vector_store_update_metadata(VectorStoreHandle handle, const char** ids, const char** metadatas, size_t count, VectorStoreResult* result)",
+      "thread_safe": true
+    },
+    {
+      "name": "vector_store_reset",
+      "signature": "void vector_store_reset(VectorStoreHandle handle, VectorStoreResult* result)",
+      "thread_safe": true
+    },
+    {
+      "name": "vector_store_get_collection_info",
+      "signature": "void vector_store_get_collection_info(VectorStoreHandle handle, CollectionInfo* info, VectorStoreResult* result)",
+      "thread_safe": true
+    },
+    {
+      "name": "vector_store_free_string",
+      "signature": "void vector_store_free_string(char* s)",
+      "thread_safe": true
+    },
+    {
+      "name": "vector_store_free_collection_info",
+      "signature": "void vector_store_free_collection_info(CollectionInfo* info)",
+      "thread_safe": true
+    },
+    {
+      "name": "vector_store_get_error",
+      "signature": "const char* vector_store_get_error(const VectorStoreResult* result)",
+      "thread_safe": true
+    }
+  ],
+  "additional_ffi_needed": [
+    "vector_store_query_results_num_queries",
+    "vector_store_query_results_num_results",
+    "vector_store_query_results_get_ids",
+    "vector_store_query_results_get_distances",
+    "vector_store_query_results_get_metadatas",
+    "vector_store_query_results_get_documents"
+  ]
+}

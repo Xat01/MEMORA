@@ -4,11 +4,13 @@ MEMORA Hybrid Search
 Combines keyword (BM25) and semantic (vector) search using Reciprocal Rank Fusion (RRF).
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional, List, Dict, Any
 
 from memora.retrieval.keyword_search import KeywordSearch, KeywordResult
 from memora.retrieval.vector_search import VectorSearch, VectorResult
+from memora.retrieval.lenses import Lens, LENSES, get_lens, list_lenses  # noqa: F401
+from memora.retrieval.reranker import LexicalReranker, get_reranker  # noqa: F401
 from memora.config import get_config
 
 
@@ -27,6 +29,13 @@ class SearchResult:
     vector_score: Optional[float] = None     # Cosine similarity
     rrf_score: float = 0.0                   # Combined RRF score
     source: str = "hybrid"                   # "keyword", "vector", or "hybrid"
+    provenance: Dict[str, Any] = field(default_factory=dict)  # trust trail (see provenance.py)
+    superseded_by: Optional[List[str]] = None  # Files that replace this one (temporal lineage)
+
+    @property
+    def is_current(self) -> bool:
+        """True when no indexed file supersedes this result's file."""
+        return not self.superseded_by
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary for serialization."""
@@ -43,6 +52,7 @@ class SearchResult:
             "vector_score": self.vector_score,
             "rrf_score": self.rrf_score,
             "source": self.source,
+            "superseded_by": self.superseded_by,
         }
 
 
@@ -55,6 +65,9 @@ class HybridSearch:
 
     Where k is a constant (typically 60) that controls the influence
     of lower-ranked results.
+
+    Embedding-free mode: when vector_search is None (e.g. EMBEDDING_PROVIDER=none),
+    "hybrid" and "vector" modes gracefully degrade to keyword-only search.
     """
 
     def __init__(self,
@@ -62,13 +75,21 @@ class HybridSearch:
                  vector_search: Optional[VectorSearch] = None,
                  rrf_k: Optional[int] = None):
         self.keyword_search = keyword_search or KeywordSearch()
-        self.vector_search = vector_search or VectorSearch()
+        self.vector_search = vector_search
         self.rrf_k = rrf_k or 60
+
+    @property
+    def vector_available(self) -> bool:
+        """True when semantic search is available."""
+        return self.vector_search is not None
 
     def search(self, query: str, k: int = 10,
                mode: str = "hybrid",
                file_paths: Optional[List[str]] = None,
-               tags: Optional[List[str]] = None) -> List[SearchResult]:
+               tags: Optional[List[str]] = None,
+               lens: Optional[str] = None,
+               rerank: Optional[str] = None,
+               respect_supersession: bool = True) -> List[SearchResult]:
         """
         Perform hybrid search.
 
@@ -78,6 +99,10 @@ class HybridSearch:
             mode: "hybrid" (default), "keyword", or "vector"
             file_paths: Optional file path filter
             tags: Optional tag filter
+            lens: Optional lens name to filter/boost results (see lenses.py)
+            rerank: Optional reranker: "lexical", "cross-encoder", or "none"
+            respect_supersession: When True (default), results from files that
+                have been superseded are demoted and annotated with lineage.
 
         Returns:
             List of SearchResult sorted by combined score
@@ -86,12 +111,48 @@ class HybridSearch:
         if mode not in valid_modes:
             raise ValueError(f"Invalid mode: {mode}. Must be one of {valid_modes}")
 
-        if mode == "keyword":
-            return self._keyword_only(query, k, file_paths)
+        if not self.vector_available and mode != "keyword":
+            # Graceful degradation: BM25-only fallback
+            results = self._keyword_only(query, k * 2, file_paths)
+        elif mode == "keyword":
+            results = self._keyword_only(query, k, file_paths)
         elif mode == "vector":
-            return self._vector_only(query, k, file_paths, tags)
+            results = self._vector_only(query, k, file_paths, tags)
         else:
-            return self._hybrid(query, k, file_paths, tags)
+            results = self._hybrid(query, k, file_paths, tags)
+
+        # Post-processing pipeline: supersession -> rerank -> lens
+        if respect_supersession:
+            self._apply_supersession(results)
+
+        reranker = get_reranker(rerank)
+        if reranker is not None:
+            results = reranker.rerank(query, results)
+
+        lens_obj = get_lens(lens)
+        results = lens_obj.apply(results)
+
+        # Superseded results sink below current truth at equal scores
+        results.sort(key=lambda r: (r.is_current, r.rrf_score), reverse=True)
+
+        return results[:k]
+
+    def _apply_supersession(self, results: List[SearchResult]) -> None:
+        """Annotate + demote results whose file has been superseded."""
+        store = getattr(self.keyword_search, "metadata_store", None)
+        if store is None or not results:
+            return
+        try:
+            superseded_map = store.superseded_file_map()
+        except Exception:
+            return
+        if not superseded_map:
+            return
+        for r in results:
+            replacers = superseded_map.get(r.file_path)
+            if replacers:
+                r.superseded_by = replacers
+                r.rrf_score *= 0.35  # strong demotion: stale beats nothing, loses to truth
 
     def _keyword_only(self, query: str, k: int,
                       file_paths: Optional[List[str]]) -> List[SearchResult]:
@@ -220,19 +281,20 @@ class HybridSearch:
     def get_chunk_by_id(self, chunk_id: str) -> Optional[SearchResult]:
         """Retrieve a specific chunk by ID."""
         # Try vector store first (has full metadata)
-        vec_data = self.vector_search.vector_store.get([chunk_id])
+        if self.vector_available:
+            vec_data = self.vector_search.vector_store.get([chunk_id])
 
-        if vec_data.get("ids") and vec_data["ids"]:
-            metadata = vec_data["metadatas"][0]
-            content = vec_data["documents"][0]
+            if vec_data.get("ids") and vec_data["ids"]:
+                metadata = vec_data["metadatas"][0]
+                content = vec_data["documents"][0]
 
-            return SearchResult(
-                chunk_id=chunk_id,
-                content=content,
-                file_path=metadata.get("file_path", ""),
-                chunk_index=metadata.get("chunk_index", 0),
-                heading_path=metadata.get("heading_path", ""),
-                tags=[t.strip() for t in metadata.get("tags", "").split(",")] if metadata.get("tags") else [],
-                source="direct",
-            )
+                return SearchResult(
+                    chunk_id=chunk_id,
+                    content=content,
+                    file_path=metadata.get("file_path", ""),
+                    chunk_index=metadata.get("chunk_index", 0),
+                    heading_path=metadata.get("heading_path", ""),
+                    tags=[t.strip() for t in metadata.get("tags", "").split(",")] if metadata.get("tags") else [],
+                    source="direct",
+                )
         return None

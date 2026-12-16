@@ -34,7 +34,11 @@ class MemoryManager:
 
         self.config = get_config()
         self.indexer = indexer or Indexer()
-        self.hybrid_search = hybrid_search or HybridSearch()
+        if hybrid_search is not None:
+            self.hybrid_search = hybrid_search
+        else:
+            # Skip vector store entirely in embedding-free mode
+            self.hybrid_search = HybridSearch(vector_search=None) if self.config.embeddings_disabled else HybridSearch()
         self.memory_capture = memory_capture or MemoryCapture()
 
     def memorize(self, content: str, tags: Optional[List[str]] = None,
@@ -55,7 +59,9 @@ class MemoryManager:
     def search(self, query: str, k: int = 10,
                mode: str = "hybrid",
                file_paths: Optional[List[str]] = None,
-               tags: Optional[List[str]] = None) -> List[SearchResult]:
+               tags: Optional[List[str]] = None,
+               lens: Optional[str] = None,
+               rerank: Optional[str] = None) -> List[SearchResult]:
         """
         Search memory.
 
@@ -65,15 +71,20 @@ class MemoryManager:
             mode: "hybrid", "keyword", or "vector"
             file_paths: Optional file path filter
             tags: Optional tag filter
+            lens: Optional lens name (see memora.retrieval.lenses)
+            rerank: Optional reranker: "lexical", "cross-encoder", or "none"
 
         Returns:
             List of SearchResult
         """
-        return self.hybrid_search.search(query, k, mode, file_paths, tags)
+        return self.hybrid_search.search(query, k, mode, file_paths, tags,
+                                         lens=lens, rerank=rerank)
 
     def get_context(self, topic: str, k: int = 5,
                    mode: str = "hybrid",
-                   max_chars: int = 3000) -> Dict[str, Any]:
+                   max_chars: int = 3000,
+                   lens: Optional[str] = None,
+                   rerank: Optional[str] = None) -> Dict[str, Any]:
         """
         Get relevant context for a topic, formatted for LLM consumption.
 
@@ -82,11 +93,13 @@ class MemoryManager:
             k: Number of chunks to retrieve
             mode: Search mode
             max_chars: Maximum total characters in context
+            lens: Optional lens name
+            rerank: Optional reranker
 
         Returns:
             Dict with context string and metadata
         """
-        results = self.search(topic, k, mode)
+        results = self.search(topic, k, mode, lens=lens, rerank=rerank)
 
         if not results:
             return {
@@ -128,14 +141,18 @@ class MemoryManager:
         return {
             "context": context,
             "chunks": [r.to_dict() for r in chunks_used],
+            "_results": chunks_used,  # live SearchResult objects (provenance enrichment)
             "total_chars": total_chars,
             "chunk_count": len(chunks_used),
             "message": f"Retrieved {len(chunks_used)} relevant chunks",
         }
 
-    def list_sources(self, limit: int = 20) -> List[Dict[str, Any]]:
+    def list_sources(self, limit: Optional[int] = None) -> List[Dict[str, Any]]:
         """
         List indexed source files.
+
+        Args:
+            limit: Maximum sources to return (None for all sources)
 
         Returns:
             List of file info dicts
@@ -146,8 +163,9 @@ class MemoryManager:
         # Sort by indexed_at descending
         files.sort(key=lambda f: f.indexed_at, reverse=True)
 
+        selected_files = files if limit is None else files[:limit]
         sources = []
-        for f in files[:limit]:
+        for f in selected_files:
             chunks = self.indexer.metadata_store.get_chunks_by_file(f.path)
             sources.append({
                 "path": f.path,

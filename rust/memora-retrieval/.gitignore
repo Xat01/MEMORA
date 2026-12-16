@@ -1,0 +1,31 @@
+# Build artifacts
+/target/
+/**/*.rs.bk
+
+# Python build
+/python/**/*.so
+/python/**/*.pyd
+/python/build/
+/python/dist/
+/python/*.egg-info/
+/python/__pycache__/
+/python/memora_retrieval/__pycache__/
+
+# Bindgen output
+/bindings.rs
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Cargo
+Cargo.lock
+
+# Test outputs
+test_output/

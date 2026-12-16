@@ -1,0 +1,50 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "C:\\Users\\sa595\\Desktop\\MEMORA",
+  "unit": "memora/ingestion/chunker.py",
+  "language": "python",
+  "kind": "pyo3",
+  "crate_name": "chunker-rs",
+  "exports": [
+    {
+      "name": "chunk_vault_file",
+      "file": "memora/ingestion/chunker.py",
+      "line": 303,
+      "params": [
+        {
+          "name": "vault_file",
+          "ts_type": "unknown",
+          "optional": false,
+          "rest": false
+        },
+        {
+          "name": "chunker",
+          "ts_type": "Chunker | undefined",
+          "optional": true,
+          "rest": false,
+          "default": "None"
+        }
+      ],
+      "returns": "TextChunk[]",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    }
+  ],
+  "classes": [],
+  "js_only": [
+    {
+      "name": "TextChunk",
+      "file": "memora/ingestion/chunker.py",
+      "line": 16,
+      "reason": "class: decorated with `@dataclass`, public class attribute `chunk_hash`, public class attribute `chunk_index`, public class attribute `end_char`, public class attribute `heading_path`, public class attribute `start_char`, public class attribute `text`, public class attribute `token_count`"
+    },
+    {
+      "name": "Chunker",
+      "file": "memora/ingestion/chunker.py",
+      "line": 27,
+      "reason": "class: public attribute `chunk_overlap`, public attribute `chunk_size`, public attribute `config`, public class attribute `CODE_BLOCK_PATTERN`, public class attribute `HEADER_PATTERN`, public class attribute `PARAGRAPH_PATTERN`, public class attribute `SENTENCE_PATTERN`"
+    }
+  ]
+}
