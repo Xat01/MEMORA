@@ -159,6 +159,15 @@ class _Handler(BaseHTTPRequestHandler):
                 from memora.retrieval.graph import render_viewer_html
                 html = render_viewer_html()
                 self._send(200, html.encode("utf-8"), "text/html; charset=utf-8")
+            elif parsed.path == "/static/d3.min.js":
+                # Vendored d3 — served locally so the graph works fully offline
+                import memora.retrieval as _ret
+                d3_path = _ret.__path__[0] + "/static/d3.min.js"
+                try:
+                    with open(d3_path, "rb") as f:
+                        self._send(200, f.read(), "application/javascript; charset=utf-8")
+                except OSError:
+                    self._send(404, b"d3 not vendored", "text/plain")
             elif parsed.path == "/api/graph":
                 qs = parse_qs(parsed.query)
                 lens = (qs.get("lens") or ["all"])[0]

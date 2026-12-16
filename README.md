@@ -25,36 +25,53 @@ MEMORA is an open-source, model-independent memory infrastructure that enables A
 - **Memory Resurfacing** - Human memory decays without reinforcement; note stores don't. Every note's *memory strength* decays with an exponential half-life (default 90d). `memora resurface` pulls high-value, high-staleness notes back into attention — ranked by staleness × importance, superseded notes excluded. Also exposed to AI agents via the `resurface_memories` MCP tool ("ask me if these are still true").
 - **Answer Provenance** - Every search result carries a trust trail: source file, index time, embedding model, supersession lineage (`--prov` on CLI; automatically on `search_memory` / `get_context` via MCP). AI agents see exactly where each answer came from — including whether a note was superseded or flagged in a contradiction.
 - **Semantic Graph View** - `memora graph` renders your vault as an interactive knowledge graph in the browser — edges are *semantic similarity* (via ChromaDB ANN, Rust-backed HNSW), not just wikilinks. Works in BM25-only mode using keyword-overlap edges.
+- **Wikilinks & Backlinks** - MEMORA parses Obsidian `[[links]]` (aliases, headings, folders, embeds) at index time and stores them alongside the semantic index. `memora backlinks "Note"` shows which notes link to it and which it links to, with broken-link detection. These are the edges *you* wrote — a real Obsidian link graph, not just similarity.
 - **Full MCP Feature Parity** - Desktop AI agents (Claude Desktop, Cursor, any MCP client) get everything the CLI has: `search_memory` accepts `lens` and `rerank` params, plus new `list_lenses` and `find_contradictions` tools. If you only ever use MEMORA through your AI assistant, nothing is missing.
 - **Optional Rust Accelerator** - Install the `chunker_rs` wheel (`pip install chunker_rs`) for a 2-3x faster indexer on large vaults. Outputs are byte-identical to the Python chunker; MEMORA silently falls back when it's absent. Disable anytime with `MEMORA_DISABLE_RUST=1`.
 - **Incremental Indexing** - Fast hashing detects added, modified, and deleted notes; only processes what changed.
+- **Zero-Dependency Watch Mode** - `memora watch` keeps the index fresh automatically: a small poller detects added/modified/deleted notes and runs an incremental re-index (debounced). No `watchdog`/fsnotify, no extra installs — just MEMORA watching your vault.
 - **Model Context Protocol (MCP)** — Exposes memory tools directly to Claude Desktop, Cursor, Antigravity, and any MCP client.
 - **Security First** — Path traversal protection, zero external telemetry, local-first by design.
+- **Secret Scanner** - `memora secrets` scans your vault for exposed credentials (AWS, OpenAI, Anthropic, GitHub, Google, Slack, Stripe, Twilio and SendGrid keys, PEM private keys, JWTs, connection strings, and high-entropy strings) *before* they get embedded into agent memory. Findings are always masked; `--json` and `--fail-on-found` make it CI-ready, and `memora doctor` runs a high-confidence scan automatically.
 
 ---
 
 ## 🚀 Installation
 
-### Option 1: Using `uv` (Recommended — Fastest)
+### Option 1: Install as a global command (Recommended)
+
+Install once with [`pipx`](https://pipx.pypa.io) or [`uv tool`](https://docs.astral.sh/uv/concepts/tools/), then just type `memora` from anywhere — no venv activation, no `cd` into the repo:
+
+```bash
+# With pipx (isolates MEMORA in its own env, exposes `memora` on PATH)
+pipx install git+https://github.com/Xat01/MEMORA.git@TestRe
+
+# Or with uv
+uv tool install git+https://github.com/Xat01/MEMORA.git@TestRe
+```
+
+Config + data live in a per-user directory (no repo checkout needed):
+- **Windows:** `%LOCALAPPDATA%\MEMORA`
+- **macOS:** `~/Library/Application Support/MEMORA`
+- **Linux:** `~/.local/share/memora` (or `~/.memora`)
+
+Then: `memora init` → `memora ingest` → `memora search "query"`.
+
+### Option 2: Using `uv` in a repo checkout (Development)
 
 [uv](https://github.com/astral-sh/uv) provides instant virtualenv creation and package management.
 
 ```bash
-# Clone the repository
 git clone https://github.com/Xat01/MEMORA.git
 cd MEMORA
 
-# Create virtual environment and install dependencies in seconds
 uv venv
 uv pip install -e .
 ```
 
-Or install globally as an isolated CLI tool with `uv`:
-```bash
-uv tool install git+https://github.com/Xat01/MEMORA.git@TestRe
-```
+Run with `uv run memora <command>` or activate the venv first.
 
-### Option 2: Using `pip`
+### Option 3: Using `pip`
 
 ```bash
 # Install directly from Git branch
@@ -226,6 +243,8 @@ Restart Claude Desktop, and the hammer icon will immediately turn green with all
 | `memora status` | Show database statistics, files tracked, and chunk counts |
 | `memora ingest` | Ingest vault (incremental by default) |
 | `memora ingest --full` | Full re-index (rebuilds entire database) |
+| `memora watch` | Watch the vault and auto-reindex on changes (zero dependencies) |
+| `memora watch --no-initial` | Watch without an initial index pass |
 | `memora search "query"` | Search knowledge using hybrid retrieval |
 | `memora search "q" --lens research` | Search through a lens (code-review, research, journaling, decision-log) |
 | `memora search "q" --rerank lexical` | Re-rank results by query-term relevance |
@@ -234,7 +253,10 @@ Restart Claude Desktop, and the hammer icon will immediately turn green with all
 | `memora diff --since 2w` | Knowledge changelog: new/changed/vanished notes, new contradictions, lineage events |
 | `memora diff` | Diff against last snapshot (first run creates baseline) |
 | `memora resurface` | Surface stale but valuable notes you haven't touched — "still true?" |
+| `memora secrets` | Scan for exposed secrets (API keys, tokens, private keys); matches are masked |
+| `memora secrets --json --fail-on-found` | CI gate: emit JSON and exit 1 when secrets are found |
 | `memora graph` | Render a semantic similarity graph of your vault in the browser |
+| `memora backlinks "Note"` | Show notes that link to a note, plus outgoing links (Obsidian wikilinks) |
 | `memora check-provider` | Verify connection to configured embedding provider |
 | `memora pull-model` | Download embedding model in Ollama |
 | `memora mcp` | Start MCP server (stdio transport for AI clients) |

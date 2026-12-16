@@ -7,6 +7,7 @@ Supports multiple embedding providers (Ollama, OpenAI-compatible, custom).
 
 import logging
 import os
+import sys
 from pathlib import Path
 from typing import Annotated, Any, List, Optional
 from pydantic import Field, model_validator, BeforeValidator
@@ -46,20 +47,51 @@ def _coerce_path(v: Any) -> Optional[Path]:
     return None
 
 
+def user_data_dir() -> Path:
+    """
+    Per-user MEMORA directory for config + data when MEMORA is installed as
+    a tool (pipx / uv) and no project checkout exists.
+
+    Windows: %LOCALAPPDATA%\\MEMORA
+    macOS:   ~/Library/Application Support/MEMORA
+    Linux:   ~/.local/share/MEMORA  (or ~/.memora fallback)
+    """
+    if os.name == "nt":
+        base = os.environ.get("LOCALAPPDATA")
+        if base:
+            return Path(base) / "MEMORA"
+    elif sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "MEMORA"
+    xdg = os.environ.get("XDG_DATA_HOME")
+    if xdg:
+        return Path(xdg) / "memora"
+    return Path.home() / ".memora"
+
+
 def find_project_root(start: Optional[Path] = None) -> Path:
-    """Find the MEMORA project root by locating .env or pyproject.toml.
+    """
+    Find the MEMORA project root by locating .env or pyproject.toml.
 
     Checks upwards from the given path (or the directory containing this
     module, so it works regardless of the process working directory).
-    If no project root is found, falls back to the module's directory.
+    If no project root is found, falls back to the module's directory —
+    UNLESS the module lives inside a site-packages install (pipx/uv tool),
+    in which case a per-user data directory is used instead so that data
+    never lands inside the installed package.
     """
-    default_start = Path(__file__).resolve().parent.parent
-    current = (start or default_start).resolve()
+    module_root = Path(__file__).resolve().parent.parent
+    current = (start or module_root).resolve()
     while current != current.parent:
         if (current / ".env").exists() or (current / "pyproject.toml").exists():
             return current
         current = current.parent
-    return default_start.resolve()
+
+    # No project found. If we're inside an installed package (site-packages),
+    # fall back to a per-user directory so "just type memora" works anywhere.
+    module_str = str(module_root).lower()
+    if "site-packages" in module_str:
+        return user_data_dir()
+    return module_root.resolve()
 
 
 def resolve_path(path: Path, base: Path) -> Path:

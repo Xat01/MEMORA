@@ -15,6 +15,7 @@ from memora.config import get_config
 logger = logging.getLogger("memora.indexer")
 from memora.ingestion.vault_reader import VaultReader, VaultFile
 from memora.ingestion.chunker import Chunker, TextChunk, chunk_vault_file
+from memora.ingestion.wikilinks import extract_wikilinks
 from memora.embeddings.base import EmbeddingProvider
 from memora.embeddings import get_default_provider
 from memora.storage.metadata_store import MetadataStore, FileRecord, ChunkRecord, compute_hash, generate_chunk_id
@@ -72,8 +73,10 @@ class Indexer:
         self.vault_reader = vault_reader or VaultReader()
         self.chunker = chunker or Chunker()
 
-        # Embedding-free mode (EMBEDDING_PROVIDER=none): keyword-only via FTS5
-        if self.config and self.config.embeddings_disabled:
+        # Embedding-free mode (EMBEDDING_PROVIDER=none): keyword-only via FTS5.
+        # Only applies when no explicit provider was passed — an explicitly
+        # injected provider (tests, custom embedders) always wins.
+        if embedding_provider is None and self.config and self.config.embeddings_disabled:
             self.embedding_provider = None
             logger.info("Embedding-free mode enabled: BM25 keyword search only (no vector store)")
 
@@ -240,6 +243,16 @@ class Indexer:
         # Chunk the file
         chunks = chunk_vault_file(vault_file, self.chunker)
 
+        # Capture Obsidian wikilinks for backlinks and the link-aware graph.
+        try:
+            links = extract_wikilinks(vault_file.content_without_frontmatter)
+            self.metadata_store.replace_wikilinks(
+                vault_file.path,
+                [(link.raw, link.key, link.line) for link in links],
+            )
+        except Exception as exc:  # never let link capture break indexing
+            logger.warning("Could not store wikilinks for %s: %s", vault_file.path, exc)
+
         # Clean up existing chunks for this file if updating
         old_chunks = self.metadata_store.get_chunks_by_file(vault_file.path)
         if old_chunks:
@@ -343,6 +356,7 @@ class Indexer:
         # Delete from metadata store
         self.metadata_store.delete_chunks_by_file(path)
         self.metadata_store.delete_file_record(path)
+        self.metadata_store.delete_wikilinks_for_source(path)
 
     def _report_progress(self, message: str, current: int, total: int) -> None:
         """Report progress via callback."""

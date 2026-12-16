@@ -52,11 +52,16 @@ def test_vault(temp_dir):
 
 @pytest.fixture
 def test_config(test_vault, temp_dir):
-    """Create a valid test configuration."""
+    """Create a valid test configuration.
+
+    Pins embedding_provider explicitly so tests never inherit the developer's
+    .env (which may set EMBEDDING_PROVIDER=none for embedding-free mode).
+    """
     return MemoraConfig(
         vault_path=test_vault,
         chroma_path=temp_dir / "chromadb",
         sqlite_path=temp_dir / "memora.db",
+        embedding_provider="ollama",
         embedding_model="nomic-embed-text",
         embedding_dimensions=768,
         ollama_host="http://localhost:11434",
