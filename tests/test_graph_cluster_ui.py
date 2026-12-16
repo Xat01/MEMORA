@@ -147,7 +147,50 @@ class TestServer:
 
     def test_viewer_page(self, live_server):
         html = urllib.request.urlopen(live_server + "/").read().decode()
-        assert "d3@7" in html and "/api/graph" in html
+        assert "/api/graph" in html
+        # d3 is vendored and served locally so the graph works fully offline
+        assert "/static/d3.min.js" in html
+        # CDN remains as a fallback only
+        assert "d3@7" in html
+
+    def test_local_d3_served(self, live_server):
+        resp = urllib.request.urlopen(live_server + "/static/d3.min.js")
+        assert resp.status == 200
+        body = resp.read()
+        # Real d3 bundle is ~280KB; guard against serving an error page
+        assert len(body) > 100_000
+        assert b"d3" in body[:2000]
+
+    def test_viewer_uses_valid_svg_group_join(self):
+        """Regression: d3 .join('g.bubble') creates an invalid <g.bubble> tag
+        that browsers refuse to render (blank graph). Groups must be real <g>."""
+        from memora.retrieval.graph import render_viewer_html
+        html = render_viewer_html()
+        assert ".join('g.bubble')" not in html
+        assert ".join(\"g.bubble\")" not in html
+        # the corrected pattern: join a real <g> and set the class attribute
+        assert ".join('g')" in html
+        assert ".attr('class', 'bubble')" in html
+
+    def test_viewer_has_obsidian_force_graph(self):
+        """The viewer ships an Obsidian-style force-directed mode by default."""
+        from memora.retrieval.graph import render_viewer_html
+        html = render_viewer_html()
+        assert "function renderForce" in html
+        assert "d3.forceSimulation" in html
+        assert "d3.forceLink" in html
+        assert "d3.forceManyBody" in html
+        assert "d3.zoom" in html
+        assert 'id="viewSel"' in html
+        # curved (Gephi-style) edges + click-to-focus
+        assert "function linkPath" in html
+        assert "Q${cx},${cy}" in html
+        assert "focusId" in html
+        # force graph binds the file-level edges + files from the payload
+        assert "edges_file" in html
+        assert "state.view === 'graph'" in html
+        # bubbles remain as an alternate view
+        assert "function renderBubbles" in html
 
     def test_graph_api(self, live_server):
         data = json.loads(urllib.request.urlopen(live_server + "/api/graph").read())
