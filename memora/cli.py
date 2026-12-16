@@ -290,6 +290,7 @@ def search(
     lens: str = typer.Option(None, "--lens", help="Search lens: all, code-review, research, journaling, decision-log"),
     rerank: str = typer.Option(None, "--rerank", help="Reranker: lexical, cross-encoder, none"),
     show_metadata: bool = typer.Option(False, "--meta", help="Show metadata"),
+    show_provenance: bool = typer.Option(False, "--prov", help="Show provenance (index time, model, lineage)"),
 ):
     """Search indexed knowledge using hybrid (keyword + vector) search."""
     config = get_config_or_exit()
@@ -335,6 +336,17 @@ def search(
                                        tags=tags, lens=lens, rerank=rerank)
         progress.update(task, completed=True)
 
+        # Attach full provenance (source, index time, model, lineage)
+        if show_provenance:
+            try:
+                from memora.retrieval.provenance import ProvenanceEnricher
+                ProvenanceEnricher(
+                    metadata_store=metadata_store,
+                    memora_version="unknown",
+                ).enrich(results)
+            except Exception as e:
+                console.print(f"[dim]Provenance enrichment skipped: {e}[/dim]")
+
     if lens:
         console.print(f"[dim]Lens: {lens}[/dim]")
     if rerank:
@@ -371,6 +383,16 @@ def search(
 
         if show_metadata:
             console.print(f"  [dim]chunk_id: {result.chunk_id} | index: {result.chunk_index}[/dim]")
+
+        if show_provenance:
+            from memora.retrieval.provenance import ProvenanceEnricher
+            if getattr(result, "provenance", None):
+                line = ProvenanceEnricher.format_line(result.provenance)
+                style = "bold red" if (result.provenance.get("superseded_by")
+                                       or result.provenance.get("contradiction_flagged")) else "dim"
+                console.print(f"  [{style}]prov: {line}[/{style}]")
+            else:
+                console.print("  [dim]prov: unavailable[/dim]")
 
         console.print()
 
@@ -534,6 +556,15 @@ def contradictions(
         task = progress.add_task("Scanning for contradictions...", total=None)
         pairs = detector.detect()
         progress.update(task, completed=True)
+
+    # Record sightings so `memora diff --since` can report "new since X"
+    from memora.memory.contradiction import pair_key as _pair_key
+    metadata_store.record_sightings([
+        {"pair_key": _pair_key(p.chunk_id_a, p.chunk_id_b),
+         "file_a": p.file_path_a, "file_b": p.file_path_b,
+         "confidence": p.confidence}
+        for p in pairs
+    ])
 
     pairs = pairs[:max_pairs]
 
@@ -795,6 +826,135 @@ def resolve(
                   f"{resolved_count['d']} dismissed, {resolved_count['s']} skipped")
     if resolved_count["a"] or resolved_count["b"]:
         console.print("[dim]Supersession links recorded — search now prefers the surviving notes.[/dim]")
+
+
+@app.command()
+def resurface(
+    limit: int = typer.Option(10, "--limit", "-n", help="Number of notes to surface"),
+    min_age: str = typer.Option("60d", "--min-age", help="Minimum untouched age, e.g. 30d, 6m, 1y"),
+    half_life: float = typer.Option(90.0, "--half-life", help="Days for memory strength to halve"),
+    include_superseded: bool = typer.Option(False, "--include-superseded", help="Include notes already superseded"),
+    json_output: bool = typer.Option(False, "--json", help="Output as JSON"),
+):
+    """Surface stale but valuable notes you haven't touched — 'still true?'."""
+    import json as _json
+    import re as _re
+    from memora.config import get_config
+    from memora.storage.metadata_store import MetadataStore
+    from memora.memory.resurfacing import ResurfacingEngine
+
+    config = get_config_or_exit()
+    store = MetadataStore(db_path=config.sqlite_path)
+
+    # Duration with month/year support: 30d, 6w, 3mo, 1y
+    _unit_ms = {"d": 86_400_000, "w": 604_800_000,
+                "mo": 2_592_000_000, "y": 31_536_000_000}
+    m = _re.match(r"^\s*(\d+(?:\.\d+)?)\s*(d|w|mo|y)?\s*$", (min_age or "").lower())
+    if not m:
+        console.print(f"[red]Invalid --min-age: {min_age!r}. "
+                      "Use forms like 30d, 6w, 3mo, 1y.[/red]")
+        sys.exit(1)
+    min_age_days = (float(m.group(1)) * _unit_ms[m.group(2) or "d"]) / 86_400_000
+
+    engine = ResurfacingEngine(metadata_store=store,
+                               half_life_days=half_life)
+    items = engine.resurface(limit=limit, min_age_days=min_age_days,
+                             include_superseded=include_superseded)
+
+    if json_output:
+        console.print(_json.dumps([i.to_dict() for i in items], indent=2))
+        return
+
+    if not items:
+        console.print("[green]Nothing stale enough to resurface. Your memory is fresh.[/green]")
+        return
+
+    console.print(f"\n[bold cyan]Resurface[/bold cyan] "
+                  f"[dim](half-life {half_life:.0f}d, min age {min_age_days:.0f}d)[/dim]\n")
+    for i, item in enumerate(items, 1):
+        bar = "█" * int(item.strength * 10) + "░" * (10 - int(item.strength * 10))
+        console.print(f"[bold]#{i}[/bold] [dim]strength[/dim] [{bar}] "
+                      f"{item.strength:.0%}  [dim]({item.age_days:.0f}d old)[/dim]")
+        console.print(f"    [link]{item.path}[/link]")
+        if item.heading_sample:
+            console.print(f"    [dim]sections: {', '.join(item.heading_sample)}[/dim]")
+        console.print("")
+
+    console.print("[dim]Strength decays with a half-life — low strength + high importance = revisit first.[/dim]")
+
+
+@app.command()
+def diff(
+    since: str = typer.Option(None, "--since", help="Time window, e.g. 2w, 7d, 12h, 30m. Default: since last snapshot"),
+    update: bool = typer.Option(True, "--update/--no-update", help="Save current state as the new snapshot"),
+    json_output: bool = typer.Option(False, "--json", help="Output as JSON"),
+):
+    """Show how your knowledge changed — new/changed/vanished notes, new contradictions, lineage events."""
+    import json as _json
+    from rich.table import Table as _Table
+    from memora.config import get_config
+    from memora.storage.metadata_store import MetadataStore
+    from memora.knowledge_diff import KnowledgeDiffEngine
+
+    config = get_config_or_exit()
+    store = MetadataStore(db_path=config.sqlite_path)
+    engine = KnowledgeDiffEngine(metadata_store=store)
+
+    try:
+        if since:
+            report = engine.diff_since(since)
+        else:
+            report = engine.diff_against_snapshot(update=update)
+    except ValueError as e:
+        console.print(f"[red]{e}[/red]")
+        sys.exit(1)
+
+    if json_output:
+        console.print(_json.dumps(report.to_dict(), indent=2))
+        return
+
+    console.print(f"\n[bold cyan]Knowledge diff[/bold cyan] "
+                  f"[dim]({report.mode} mode{', since ' + report.since_iso if report.since_iso else ''})[/dim]\n")
+
+    if report.is_baseline:
+        console.print("[yellow]No previous snapshot — baseline created.[/yellow]")
+        console.print("[dim]Run `memora diff` again after working on your vault to see changes.[/dim]")
+        return
+
+    def _section(title, items, style, fmt=None):
+        if not items:
+            return
+        console.print(f"\n[bold {style}]{title} ({len(items)})[/bold {style}]")
+        for item in items[:15]:
+            if fmt:
+                console.print(f"  {fmt(item)}")
+            else:
+                console.print(f"  • {item}")
+        if len(items) > 15:
+            console.print(f"  [dim]... and {len(items) - 15} more[/dim]")
+
+    _section("New knowledge", report.new_files, "green")
+    _section("Changed knowledge", report.changed_files, "blue")
+    _section("Vanished knowledge", report.vanished_files, "red")
+
+    _section("New contradictions", report.new_contradictions, "yellow",
+             lambda c: f"⚠ {c.get('file_a', '?')}  ↔  {c.get('file_b', '?')}"
+                       f"  [dim](confidence {c.get('confidence', 0):.0%})[/dim]")
+
+    _section("Resolved contradictions", report.resolved_contradictions, "green",
+             lambda r: f"✓ {r.get('pair_key', '?')[:60]}  →  {r.get('resolution', '?')}")
+
+    _section("Supersession events", report.new_supersessions, "magenta",
+             lambda s: f"↷ {s.get('old_path', '?')}"
+                       f"  [dim]superseded by[/dim]  {s.get('new_path', '?')}")
+
+    if report.total_changes == 0:
+        console.print("\n[green]No knowledge changes in this window.[/green]")
+    else:
+        console.print(f"\n[bold]{report.summary_line()}[/bold]")
+
+    if not since and update and not report.is_baseline:
+        console.print("[dim]Snapshot updated. Use --no-update to diff without saving.[/dim]")
 
 
 @app.command()

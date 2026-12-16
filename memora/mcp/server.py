@@ -3,7 +3,9 @@ MEMORA MCP Server
 
 Exposes memory capabilities via Model Context Protocol (MCP).
 Tools: memorize, search_memory, get_context, list_sources, reindex,
-       list_lenses, find_contradictions
+       list_lenses, find_contradictions, knowledge_diff, resurface_memories
+       All search results carry provenance (source file, index time,
+       embedding model, supersession lineage).
 """
 
 import logging
@@ -85,6 +87,26 @@ class MemoraMCPServer:
             self._memory_manager = MemoryManager()
         return self._memory_manager
 
+    @property
+    def _memora_version(self) -> str:
+        try:
+            from memora import __version__
+            return __version__
+        except Exception:
+            return "unknown"
+
+    def _enrich_with_provenance(self, results) -> None:
+        """Best-effort provenance attachment (never breaks a search)."""
+        try:
+            from memora.retrieval.provenance import ProvenanceEnricher
+            store = self.memory_manager.indexer.metadata_store
+            ProvenanceEnricher(
+                metadata_store=store,
+                memora_version=self._memora_version,
+            ).enrich(results)
+        except Exception as e:
+            logger.debug(f"Provenance enrichment skipped: {e}")
+
     def _register_tools(self) -> None:
         """Register all MCP tools using MCP 2.3.0 API."""
 
@@ -143,6 +165,9 @@ class MemoraMCPServer:
                 if not results:
                     return "No results found"
 
+                # Attach full provenance (source, index time, model, lineage)
+                self._enrich_with_provenance(results)
+
                 # Format results
                 lines = [f"Found {len(results)} results for: '{query}'\n"]
                 for i, r in enumerate(results, 1):
@@ -166,7 +191,13 @@ class MemoraMCPServer:
                     content_preview = r.content[:200] + "..." if len(r.content) > 200 else r.content
 
                     lines.append(f"**{i}.** [{source_info}] ({score_info}){lineage}")
-                    lines.append(f"    {content_preview}\n")
+                    lines.append(f"    {content_preview}")
+
+                    prov = getattr(r, "provenance", None)
+                    if prov:
+                        from memora.retrieval.provenance import ProvenanceEnricher
+                        lines.append(f"    [provenance] {ProvenanceEnricher.format_line(prov)}")
+                    lines.append("")
 
                 return "\n".join(lines)
             except Exception as e:
@@ -200,6 +231,18 @@ class MemoraMCPServer:
                 if not result["context"]:
                     return result["message"]
 
+                # Provenance footer: one trust line per source chunk
+                chunks = result.get("chunks") or []
+                if chunks and isinstance(chunks[0], dict) and "result" not in chunks[0]:
+                    # manager returns dicts with SearchResult payloads under key
+                    pass
+                try:
+                    raw_results = result.get("_results") or []
+                    if raw_results:
+                        self._enrich_with_provenance(raw_results)
+                except Exception:
+                    raw_results = []
+
                 response = (
                     f"Context for: '{topic}'\n"
                     f"{result['message']}\n"
@@ -207,6 +250,14 @@ class MemoraMCPServer:
                     f"---\n\n"
                     f"{result['context']}"
                 )
+
+                if raw_results:
+                    from memora.retrieval.provenance import ProvenanceEnricher
+                    prov_lines = [ProvenanceEnricher.format_line(r.provenance)
+                                  for r in raw_results if getattr(r, "provenance", None)]
+                    if prov_lines:
+                        response += ("\n\n---\nProvenance:\n"
+                                     + "\n".join(f"- {p}" for p in prov_lines))
 
                 return response
             except Exception as e:
@@ -301,7 +352,21 @@ class MemoraMCPServer:
                     vector_search=getattr(mm.hybrid_search, "vector_search", None),
                     keyword_search=mm.hybrid_search.keyword_search,
                 )
-                pairs = detector.detect()[:max(1, min(max_pairs, 50))]
+                all_pairs = detector.detect()
+                pairs = all_pairs[:max(1, min(max_pairs, 50))]
+
+                # Record sightings so knowledge_diff can report "new since X"
+                try:
+                    from memora.memory.contradiction import pair_key as _pk
+                    store = mm.indexer.metadata_store
+                    store.record_sightings([
+                        {"pair_key": _pk(p.chunk_id_a, p.chunk_id_b),
+                         "file_a": p.file_path_a, "file_b": p.file_path_b,
+                         "confidence": p.confidence}
+                        for p in all_pairs
+                    ])
+                except Exception:
+                    pass
 
                 if not pairs:
                     return "No contradictions detected."
@@ -422,6 +487,99 @@ class MemoraMCPServer:
                 return "\n".join(lines)
             except Exception as e:
                 logger.error(f"List supersessions error: {e}")
+                raise ValueError(f"Error: {e}")
+
+        # knowledge_diff tool
+        @self.server.tool()
+        async def knowledge_diff(
+            since: Optional[str] = None,
+        ) -> str:
+            """Report how the vault's knowledge changed.
+
+            With `since` (e.g. "2w", "7d", "12h"): everything recorded in that
+            window. Without: diff against the last stored snapshot (first run
+            creates the baseline). Covers new/changed/vanished notes, new and
+            resolved contradictions, and supersession lineage events.
+            """
+            try:
+                from memora.knowledge_diff import KnowledgeDiffEngine
+
+                store = self.memory_manager.indexer.metadata_store
+                engine = KnowledgeDiffEngine(metadata_store=store)
+                report = (engine.diff_since(since) if since
+                          else engine.diff_against_snapshot(update=True))
+
+                if report.is_baseline:
+                    return ("Baseline snapshot created. Ask me again after more "
+                            "notes are ingested and I can report what changed.")
+
+                lines = [f"Knowledge diff ({report.mode} mode"
+                         + (f", since {report.since_iso}" if report.since_iso else "")
+                         + f") — {report.total_changes} change(s):\n"]
+
+                if report.new_files:
+                    lines.append(f"**New knowledge ({len(report.new_files)}):**")
+                    lines += [f"- {p}" for p in report.new_files[:10]]
+                if report.changed_files:
+                    lines.append(f"**Changed ({len(report.changed_files)}):**")
+                    lines += [f"- {p}" for p in report.changed_files[:10]]
+                if report.vanished_files:
+                    lines.append(f"**Vanished ({len(report.vanished_files)}):**")
+                    lines += [f"- {p}" for p in report.vanished_files[:10]]
+                for c in report.new_contradictions[:5]:
+                    lines.append(f"- New contradiction: {c.get('file_a', '?')} <-> "
+                                 f"{c.get('file_b', '?')}")
+                for r in report.resolved_contradictions[:5]:
+                    lines.append(f"- Resolved: {r.get('resolution')} "
+                                 f"({r.get('pair_key', '')[:50]})")
+                for s in report.new_supersessions[:5]:
+                    lines.append(f"- '{s.get('old_path', '?')}' superseded by "
+                                 f"'{s.get('new_path', '?')}'")
+
+                if report.total_changes == 0:
+                    lines.append("No knowledge changes in this window.")
+                return "\n".join(lines)
+            except Exception as e:
+                logger.error(f"Knowledge diff error: {e}")
+                raise ValueError(f"Error: {e}")
+
+        # resurface_memories tool
+        @self.server.tool()
+        async def resurface_memories(
+            limit: int = 5,
+            min_age_days: float = 60.0,
+        ) -> str:
+            """Surface stale but valuable notes the user hasn't touched lately.
+
+            Memory strength decays with a 90-day half-life since the note was
+            last indexed. Returns the highest-staleness × importance notes —
+            good candidates to ask the user "is this still true?".
+            """
+            try:
+                from memora.memory.resurfacing import ResurfacingEngine
+
+                store = self.memory_manager.indexer.metadata_store
+                engine = ResurfacingEngine(metadata_store=store)
+                items = engine.resurface(
+                    limit=max(1, min(limit, 25)),
+                    min_age_days=max(1.0, float(min_age_days)))
+
+                if not items:
+                    return "Nothing stale enough to resurface — memory is fresh."
+
+                lines = [f"{len(items)} note(s) worth revisiting "
+                         "(low strength = untouched longer):\n"]
+                for i, item in enumerate(items, 1):
+                    lines.append(
+                        f"**{i}.** {item.path}\n"
+                        f"   strength {item.strength:.0%} | age {item.age_days:.0f}d | "
+                        f"{item.chunk_count} chunks"
+                        + (f" | sections: {', '.join(item.heading_sample)}"
+                           if item.heading_sample else ""))
+                lines.append("\nConsider asking the user whether these notes are still accurate.")
+                return "\n".join(lines)
+            except Exception as e:
+                logger.error(f"Resurface error: {e}")
                 raise ValueError(f"Error: {e}")
 
     async def run_stdio(self) -> None:
