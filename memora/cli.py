@@ -559,17 +559,22 @@ def contradictions(
 
 @app.command()
 def graph(
-    max_nodes: int = typer.Option(300, "--max-nodes", help="Maximum nodes to render"),
-    output: Path = typer.Option(None, "--output", "-o", help="Output HTML path (default: auto-open browser)"),
-    open_browser: bool = typer.Option(True, "--open/--no-open", help="Open the graph in the browser"),
+    max_nodes: int = typer.Option(300, "--max-nodes", help="Maximum chunk nodes"),
+    static: bool = typer.Option(False, "--static", help="Export a static HTML file instead of the interactive localhost viewer"),
+    output: Path = typer.Option(None, "--output", "-o", help="[static] Output HTML path"),
+    port: int = typer.Option(8619, "--port", help="[viewer] Localhost port"),
+    open_browser: bool = typer.Option(True, "--open/--no-open", help="Open in the browser"),
 ):
-    """Render a semantic similarity graph of your vault in the browser."""
-    import webbrowser
+    """Explore your vault as an interactive cluster bubble graph.
+
+    Default: serves an interactive viewer on 127.0.0.1 — clusters -> files ->
+    chunks with drill-down, live lens switching and an inline contradiction
+    panel. Use --static for a plain single-file export.
+    """
     import tempfile
     from memora.config import get_config
     from memora.storage.metadata_store import MetadataStore
     from memora.retrieval.keyword_search import KeywordSearch
-    from memora.retrieval.graph import GraphBuilder, render_html
 
     config = get_config_or_exit()
     metadata_store = MetadataStore(db_path=config.sqlite_path)
@@ -586,6 +591,26 @@ def graph(
                                          embedding_provider=embedding_provider)
         except Exception:
             vector_search = None
+
+    if not static:
+        # Interactive localhost viewer (read-only)
+        from memora.retrieval.graph_server import serve_graph
+
+        console.print("[bold]Starting MEMORA graph viewer[/bold] "
+                      f"[dim]on http://127.0.0.1:{port}[/dim]")
+        console.print("[dim]Press Ctrl+C to stop.[/dim]")
+        httpd = serve_graph(config, vector_search=vector_search,
+                            keyword_search=keyword_search, port=port,
+                            open_browser=open_browser)
+        try:
+            httpd.serve_forever()
+        except KeyboardInterrupt:
+            console.print("\n[dim]Viewer stopped.[/dim]")
+        return
+
+    # Static single-file export (legacy behavior)
+    import webbrowser
+    from memora.retrieval.graph import GraphBuilder, render_html
 
     with Progress(
         SpinnerColumn(),

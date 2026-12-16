@@ -17,7 +17,7 @@ import math
 import re
 from collections import Counter
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple, Any
+from typing import Dict, List, Optional, Tuple, Any, Callable
 
 _WORD_RE = re.compile(r"[a-z0-9]{4,}")
 
@@ -86,7 +86,8 @@ class GraphBuilder:
                  max_nodes: int = 300,
                  neighbors_per_node: int = 3,
                  similarity_threshold: Optional[float] = None,
-                 min_shared_keywords: int = 2):
+                 min_shared_keywords: int = 2,
+                 search_fn: Optional[Callable] = None):
         """
         Args:
             similarity_threshold: Absolute minimum similarity for an edge.
@@ -94,6 +95,10 @@ class GraphBuilder:
                 least 75% of that node's strongest neighbor (floor 0.15).
                 Embedding models differ wildly in absolute cosine scale, so an
                 adaptive cutoff generalizes across models and vaults.
+            search_fn: Optional callable(query, k) -> list of SearchResult-like
+                objects used for probe seeding in vector mode. Inject a
+                lens-aware search here to build the graph through a Memory
+                Lens (see memora.retrieval.lenses).
         """
         self.vector_search = vector_search
         self.keyword_search = keyword_search
@@ -101,6 +106,7 @@ class GraphBuilder:
         self.neighbors_per_node = neighbors_per_node
         self.similarity_threshold = similarity_threshold
         self.min_shared_keywords = min_shared_keywords
+        self.search_fn = search_fn
 
     # ------------------------------------------------------------------
     # Public API
@@ -132,7 +138,10 @@ class GraphBuilder:
 
         for q in probe_queries:
             try:
-                results = self.vector_search.search(q, k=self.max_nodes // len(probe_queries) + 5)
+                if self.search_fn is not None:
+                    results = self.search_fn(q, self.max_nodes // len(probe_queries) + 5)
+                else:
+                    results = self.vector_search.search(q, k=self.max_nodes // len(probe_queries) + 5)
             except Exception:
                 continue
             for r in results:
@@ -387,3 +396,247 @@ def render_html(graph: SemanticGraph) -> str:
     html = html.replace("__NODES__", str(len(graph.nodes)))
     html = html.replace("__EDGES__", str(len(graph.edges)))
     return html
+
+
+# =============================================================================
+# Interactive viewer page (served by graph_server; fetches /api/graph itself)
+# =============================================================================
+
+_VIEWER_TEMPLATE = r"""<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>MEMORA — Knowledge Graph</title>
+<script src="https://unpkg.com/d3@7/dist/d3.min.js"></script>
+<style>
+:root { --bg:#0d1117; --panel:#161b22; --line:#232a36; --text:#dbe4ee; --dim:#8b98a8; --accent:#5b8def; }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--text); font-family:-apple-system,'Segoe UI',Roboto,sans-serif; display:flex; flex-direction:column; height:100vh; }
+header { display:flex; align-items:center; gap:14px; padding:10px 18px; background:var(--panel); border-bottom:1px solid var(--line); flex-wrap:wrap; }
+header .brand { font-weight:700; color:var(--accent); letter-spacing:.4px; }
+header .muted { color:var(--dim); font-size:12px; }
+select,button { background:#0d1117; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:5px 10px; font-size:13px; cursor:pointer; }
+#crumb { font-size:13px; color:var(--dim); } #crumb b { color:var(--text); }
+#crumb a { color:var(--accent); cursor:pointer; text-decoration:none; }
+main { flex:1; display:flex; min-height:0; }
+#viz { flex:1; position:relative; }
+#panel { width:360px; background:var(--panel); border-left:1px solid var(--line); overflow-y:auto; padding:14px; font-size:13px; }
+#panel h3 { margin:0 0 8px; font-size:14px; color:var(--accent); }
+#panel .card { background:#0d1117; border:1px solid var(--line); border-radius:8px; padding:10px 12px; margin-bottom:10px; cursor:pointer; }
+#panel .card:hover { border-color:var(--accent); }
+#panel .card .f { color:var(--dim); font-size:11px; }
+#panel .card .warn { color:#e6a23c; font-size:11px; margin-top:4px; }
+#panel .pairA,#panel .pairB { padding:6px 8px; border-left:3px solid #5b8def; background:#0d1117; margin:4px 0; border-radius:0 6px 6px 0; }
+#panel .pairB { border-left-color:#e57373; }
+#panel .signals { color:#e6a23c; font-size:11px; margin-top:4px; }
+#legend { display:flex; gap:12px; flex-wrap:wrap; padding:6px 18px; font-size:11px; color:var(--dim); background:var(--panel); border-top:1px solid var(--line); }
+.legend-dot { display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:5px; }
+.tip { position:fixed; pointer-events:none; background:#1c2430; border:1px solid var(--line); padding:6px 9px; border-radius:6px; font-size:12px; max-width:320px; z-index:10; display:none; }
+.badge { background:#e6a23c; color:#111; font-size:11px; border-radius:10px; padding:1px 7px; margin-left:6px; }
+.empty { color:var(--dim); font-style:italic; }
+</style>
+</head>
+<body>
+<header>
+  <span class="brand">MEMORA</span>
+  <span class="muted">semantic knowledge graph</span>
+  <select id="lensSel"></select>
+  <span id="crumb"></span>
+  <span style="flex:1"></span>
+  <span class="muted" id="stats"></span>
+  <button id="upBtn" style="display:none">↑ up</button>
+  <span id="contraBadge" class="badge" style="display:none"></span>
+</header>
+<main>
+  <div id="viz"></div>
+  <div id="panel"><h3>Details</h3><div class="empty">Click a bubble to drill down.</div></div>
+</main>
+<div id="legend"></div>
+<div class="tip" id="tip"></div>
+<script>
+const PALETTE = ['#5b8def','#4fc08d','#e6a23c','#e57373','#9b6fd6','#4ec9d4','#d4874e','#8bc34a','#f06292','#78909c','#6ea8fe','#c3a6ff'];
+const state = { data:null, level:'clusters', cluster:null, file:null, contradictions:[] };
+const tip = document.getElementById('tip');
+const colorOf = g => PALETTE[[...new Set(Object.values(state.data.files).map(f=>f.group))].sort().indexOf(g) % PALETTE.length] || '#5b8def';
+const esc = s => (s||'').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+async function boot(){
+  const res = await fetch('/api/graph');
+  state.data = await res.json();
+  initLens();
+  fetchContradictions();
+  render();
+}
+function initLens(){
+  const sel = document.getElementById('lensSel');
+  sel.innerHTML = '';
+  for (const [name, desc] of Object.entries(state.data.available_lenses)) {
+    const o = document.createElement('option'); o.value = name; o.textContent = '🔎 ' + name; sel.appendChild(o);
+  }
+  sel.value = state.data.lens || 'all';
+  sel.title = Object.entries(state.data.available_lenses).map(([k,v])=>k+': '+v).join('\n');
+  sel.onchange = async () => {
+    const res = await fetch('/api/graph?lens=' + encodeURIComponent(sel.value));
+    state.data = await res.json();
+    state.level='clusters'; state.cluster=null; state.file=null;
+    render();
+  };
+}
+async function fetchContradictions(){
+  try {
+    const res = await fetch('/api/contradictions');
+    const j = await res.json();
+    state.contradictions = j.pairs || [];
+    const b = document.getElementById('contraBadge');
+    if (state.contradictions.length){ b.style.display='inline'; b.textContent = '⚠ ' + state.contradictions.length + ' contradictions'; }
+  } catch(e){}
+}
+function clustersWithFiles(){
+  return state.data.clusters.map(c => ({
+    ...c,
+    files: c.files.filter(f => state.data.files[f]),
+  })).filter(c => c.files.length);
+}
+function render(){
+  const viz = document.getElementById('viz');
+  viz.innerHTML = '';
+  const W = viz.clientWidth, H = viz.clientHeight;
+  const svg = d3.select(viz).append('svg').attr('width',W).attr('height',H);
+  const stats = state.data.stats;
+  document.getElementById('stats').textContent =
+    `${stats.nodes} chunks · ${Object.keys(state.data.files).length} files · ${state.data.mode} mode · lens: ${state.data.lens}`;
+  const up = document.getElementById('upBtn');
+  up.style.display = state.level!=='clusters' ? 'inline' : 'none';
+  up.onclick = () => { if(state.level==='file'){state.level='clusters';state.file=null;} else if(state.level==='clustersOf'){state.level='clusters';state.cluster=null;} render(); };
+  renderCrumb(); renderLegend();
+
+  let nodes = [];
+  if (state.level==='clusters'){
+    nodes = clustersWithFiles().map(c => ({ key:'c'+c.id, name:c.label, value:c.size, color:PALETTE[c.id % PALETTE.length], kind:'cluster', ref:c }));
+  } else if (state.level==='clustersOf'){
+    const c = state.data.clusters.find(x=>x.id===state.cluster);
+    nodes = (c?c.files:[]).filter(f=>state.data.files[f]).map(f => ({
+      key:f, name:f.split('/').pop(), value:state.data.files[f].chunks,
+      color:colorOf(state.data.files[f].group), kind:'file', ref:f }));
+  } else if (state.level==='file'){
+    const chunks = state.data.chunks.filter(ch => ch.file===state.file);
+    nodes = chunks.map(ch => ({ key:ch.id, name:ch.label||'(untitled)', value:1, color:colorOf(ch.group), kind:'chunk', ref:ch }));
+  }
+  if (!nodes.length){ viz.innerHTML = '<div class="empty" style="padding:40px">Nothing to show here.</div>'; return; }
+
+  const root = d3.hierarchy({children:nodes}).sum(d=>d.value||1);
+  d3.pack().size([W-8,H-8]).padding(6)(root);
+
+  const g = svg.append('g');
+  const leaves = root.leaves();
+  const maxR = d3.max(leaves, d=>d.r) || 40;
+  g.selectAll('g.bubble').data(leaves).join('g.bubble')
+    .attr('transform', d=>`translate(${d.x},${d.y})`)
+    .each(function(d){
+      const n = d.data;
+      const el = d3.select(this);
+      const circ = el.append('circle').attr('r',0)
+        .attr('fill',n.color).attr('fill-opacity', state.level==='file' ? 0.9 : 0.55)
+        .attr('stroke','#0d1117').attr('stroke-width',2);
+      circ.transition().duration(450).attr('r', d.r)
+        .style('filter', state.level!=='file' ? 'drop-shadow(0 0 6px '+n.color+'55)' : 'none');
+      if (d.r > 16){
+        el.append('text').attr('text-anchor','middle').attr('y',4)
+          .attr('fill','#e8eef5').attr('font-size', Math.min(13, d.r/3.2))
+          .attr('pointer-events','none')
+          .text(n.name.length > d.r/4.2 ? n.name.slice(0, Math.floor(d.r/4.2))+'…' : n.name);
+        if (state.level!=='file' && d.r > 30)
+          el.append('text').attr('text-anchor','middle').attr('y',18).attr('fill','#8b98a8')
+            .attr('font-size',10).attr('pointer-events','none').text(n.value + (n.kind==='cluster'?' notes':' chunks'));
+      }
+      el.style('cursor','pointer')
+        .on('mousemove',(ev)=>{
+          tip.style.display='block';
+          tip.style.left=(ev.clientX+14)+'px'; tip.style.top=(ev.clientY+14)+'px';
+          tip.innerHTML = '<b>'+esc(n.name)+'</b>' + (n.kind==='chunk' ? '<br><span style="color:#8b98a8">'+esc(state.data.chunks.find(c=>c.id===n.key)?.file||'')+'</span>' : '');
+        })
+        .on('mouseleave',()=>tip.style.display='none')
+        .on('click',()=>clickNode(n));
+    });
+  renderPanel();
+}
+function clickNode(n){
+  if (n.kind==='cluster'){ state.level='clustersOf'; state.cluster=n.ref.id; state.file=null; }
+  else if (n.kind==='file'){ state.level='file'; state.file=n.ref; }
+  else { showChunk(n.ref); return; }
+  render();
+}
+function renderCrumb(){
+  const c = document.getElementById('crumb');
+  let h = '<a onclick="state.level=\'clusters\';state.cluster=null;state.file=null;render()">All clusters</a>';
+  if (state.level!=='clusters'){
+    const cl = state.data.clusters.find(x=>x.id===state.cluster);
+    h += ' › <a onclick="state.level=\'clustersOf\';state.file=null;render()"><b>'+esc(cl?cl.label:'?')+'</b></a>';
+  }
+  if (state.level==='file') h += ' › <b>'+esc(state.file)+'</b>';
+  c.innerHTML = h;
+}
+function renderLegend(){
+  const groups = [...new Set(Object.values(state.data.files).map(f=>f.group))].sort();
+  document.getElementById('legend').innerHTML =
+    groups.map(g=>`<span><span class="legend-dot" style="background:${colorOf(g)}"></span>${esc(g)}</span>`).join('');
+}
+function contradictionsFor(files){
+  return state.contradictions.filter(p => files.has(p.file_path_a) || files.has(p.file_path_b));
+}
+function renderPanel(){
+  const p = document.getElementById('panel');
+  let html = '', scopeFiles = new Set();
+  if (state.level==='clusters'){
+    const cw = clustersWithFiles();
+    html += '<h3>'+cw.length+' clusters</h3><div class="empty">Click a bubble to open its files. Bubble size = note count.</div>';
+  } else if (state.level==='clustersOf'){
+    const c = state.data.clusters.find(x=>x.id===state.cluster);
+    scopeFiles = new Set(c.files.filter(f=>state.data.files[f]));
+    html += '<h3>'+esc(c.label)+'</h3><div class="empty">'+scopeFiles.size+' files — click one to read its chunks.</div>';
+    for (const f of [...scopeFiles].sort()){
+      const fi = state.data.files[f];
+      const cons = contradictionsFor(new Set([f]));
+      html += `<div class="card" onclick="state.level='file';state.file='${esc(f)}';render()">
+        <div><b>${esc(f.split('/').pop())}</b> <span class="f">(${fi.chunks} chunks)</span></div>
+        <div class="f">${esc(f)}</div>${cons.length?'<div class="warn">⚠ '+cons.length+' contradiction(s)</div>':''}</div>`;
+    }
+  } else if (state.level==='file'){
+    const chunks = state.data.chunks.filter(ch=>ch.file===state.file);
+    const cons = contradictionsFor(new Set([state.file]));
+    html += '<h3>'+esc(state.file)+'</h3>';
+    if (cons.length){
+      html += '<div style="margin-bottom:10px"><b style="color:#e6a23c">⚠ Contradictions in this file</b>';
+      for (const p of cons){ html += pairHTML(p, state.file); }
+      html += '</div>';
+    }
+    html += '<div class="empty">'+chunks.length+' chunks — hover the bubbles for previews.</div>';
+  }
+  p.innerHTML = html;
+}
+function pairHTML(p, focusFile){
+  const other = p.file_path_a===focusFile ? p.file_path_b : p.file_path_a;
+  const mine = p.file_path_a===focusFile ? p.content_a : p.content_b;
+  const theirs = p.file_path_a===focusFile ? p.content_b : p.content_a;
+  return `<div style="margin:6px 0"><div class="pairA">${esc(mine.slice(0,120))}…</div>
+    <div class="pairB" title="${esc(other)}">vs ${esc(other.split('/').pop())}: ${esc(theirs.slice(0,100))}…</div>
+    <div class="signals">${p.confidence!==undefined ? Math.round(p.confidence*100)+'% · ' : ''}${esc((p.signals||[]).join(', '))}</div></div>`;
+}
+function showChunk(ch){
+  const p = document.getElementById('panel');
+  const cons = contradictionsFor(new Set([ch.file]));
+  p.innerHTML = '<h3>'+esc(ch.label||'(untitled)')+'</h3><div class="f">'+esc(ch.file)+'</div>'
+    + (cons.length ? cons.map(x=>pairHTML(x, ch.file)).join('') : '')
+    + '<div class="card" style="cursor:default;margin-top:10px">Full text is in your vault — open it in Obsidian for the source note.</div>';
+}
+window.addEventListener('resize', ()=>render());
+boot();
+</script>
+</body>
+</html>
+"""
+
+
+def render_viewer_html() -> str:
+    """Static viewer page (fetches everything from /api/graph)."""
+    return _VIEWER_TEMPLATE
