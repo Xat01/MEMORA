@@ -159,6 +159,7 @@ class Doctor:
 
         # Vault
         self._check_obsidian_vault()
+        self._check_secrets()
 
         # Pipeline
         self._check_embedding_pipeline()
@@ -812,6 +813,66 @@ class Doctor:
                 message=f"Storage check failed: {e}",
                 details={"error": str(e)},
                 remediation="Check paths and permissions"
+            ))
+
+    def _check_secrets(self) -> None:
+        """Scan the vault for exposed secrets (high-confidence patterns only)."""
+        vault = getattr(self.config, "vault_path", None) if self.config else None
+        if not vault or not Path(vault).exists():
+            self.report.add_check(CheckResult(
+                name="Secret Scan",
+                status=CheckStatus.SKIP,
+                message="Vault not available",
+            ))
+            return
+
+        try:
+            from memora.security.secrets import Severity, scan_vault
+
+            # Entropy heuristics off by default here to avoid noisy warnings.
+            findings = scan_vault(Path(vault), include_entropy=False)
+            risky = [f for f in findings if f.severity >= Severity.HIGH]
+
+            if risky:
+                files = sorted({f.file for f in risky})
+                self.report.add_check(CheckResult(
+                    name="Secret Scan",
+                    status=CheckStatus.WARN,
+                    message=(
+                        f"{len(risky)} high-risk secret(s) found in "
+                        f"{len(files)} file(s)"
+                    ),
+                    details={
+                        "high_risk": len(risky),
+                        "total": len(findings),
+                        "files": files[:10],
+                    },
+                    remediation=(
+                        "Run `memora secrets` to review, then move credentials "
+                        "out of the vault."
+                    ),
+                ))
+            elif findings:
+                self.report.add_check(CheckResult(
+                    name="Secret Scan",
+                    status=CheckStatus.PASS,
+                    message=(
+                        f"No high-risk secrets ({len(findings)} low/medium "
+                        f"finding(s))"
+                    ),
+                    details={"total": len(findings)},
+                ))
+            else:
+                self.report.add_check(CheckResult(
+                    name="Secret Scan",
+                    status=CheckStatus.PASS,
+                    message="No exposed secrets detected",
+                ))
+        except Exception as e:  # pragma: no cover - defensive
+            self.report.add_check(CheckResult(
+                name="Secret Scan",
+                status=CheckStatus.SKIP,
+                message=f"Secret scan skipped: {e}",
             ))
 
 

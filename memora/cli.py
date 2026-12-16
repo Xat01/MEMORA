@@ -284,6 +284,65 @@ def ingest(
 
 
 @app.command()
+def watch(
+    interval: float = typer.Option(2.0, "--interval", help="Seconds between vault polls"),
+    debounce: float = typer.Option(0.6, "--debounce", help="Seconds to coalesce rapid edits"),
+    initial: bool = typer.Option(True, "--initial/--no-initial", help="Index once before watching"),
+    verbose: bool = typer.Option(False, "--verbose", "-v", help="Verbose output"),
+):
+    """Watch the vault and auto-reindex on changes (zero dependencies)."""
+    import time as _time
+    from memora.ingestion.indexer import create_indexer
+    from memora.watch import VaultWatcher
+
+    config = get_config_or_exit()
+
+    def progress_callback(message: str, current: int, total: int):
+        if verbose:
+            console.print(f"  [dim]{message}[/dim] ({current}/{total})")
+
+    indexer = create_indexer(progress_callback=progress_callback)
+
+    if initial:
+        console.print("[bold]Initial index[/bold] [dim](incremental)[/dim]…")
+        stats = indexer.index()
+        console.print(
+            f"[green]Ready[/green] — {stats.files_indexed} indexed, "
+            f"{stats.files_skipped} unchanged, {stats.files_deleted} deleted."
+        )
+
+    last = {}
+
+    def reindex():
+        last["stats"] = indexer.index()
+        return last["stats"]
+
+    watcher = VaultWatcher(
+        config.vault_path, reindex=reindex, interval=interval, debounce=debounce,
+    )
+
+    def on_change(changes):
+        bits = ", ".join(
+            f"{len(changes[k])} {k}" for k in ("added", "modified", "removed")
+            if changes[k]
+        )
+        s = last.get("stats")
+        extra = (f" [dim]({s.files_indexed} files, "
+                 f"{s.chunks_created}+{s.chunks_updated} chunks)[/dim]") if s else ""
+        console.print(f"[cyan]↻[/cyan] {bits} → reindexed{extra}")
+
+    console.print(f"[bold]Watching[/bold] {config.vault_path} [dim](Ctrl+C to stop)[/dim]")
+    try:
+        while True:
+            changes = watcher.poll_once()
+            if changes:
+                on_change(changes)
+            _time.sleep(watcher.interval)
+    except KeyboardInterrupt:
+        console.print("\n[dim]Stopped watching.[/dim]")
+
+
+@app.command()
 def search(
     query: str = typer.Argument(..., help="Search query"),
     k: int = typer.Option(10, "--k", "-k", help="Number of results"),
@@ -958,6 +1017,176 @@ def diff(
 
     if not since and update and not report.is_baseline:
         console.print("[dim]Snapshot updated. Use --no-update to diff without saving.[/dim]")
+
+
+@app.command()
+def backlinks(
+    note: str = typer.Argument(..., help="Note name or vault path (e.g. 'Threat Model' or 'Projects/Threat Model.md')"),
+    json_output: bool = typer.Option(False, "--json", help="Emit JSON"),
+):
+    """Show Obsidian wikilinks: backlinks to a note and its outgoing links."""
+    import json as _json
+    from memora.storage.metadata_store import MetadataStore, wikilink_keys_for_path
+
+    config = get_config_or_exit()
+    store = MetadataStore(db_path=config.sqlite_path)
+
+    def _key(value: str) -> str:
+        q = str(value).strip().replace("\\", "/")
+        if q.lower().endswith(".md"):
+            q = q[:-3]
+        return q.lower()
+
+    files = store.get_all_files()
+    note_key = _key(note)
+    resolved = next((f.path for f in files if _key(f.path) == note_key), None)
+    if resolved is None:
+        stem = note_key.rsplit("/", 1)[-1]
+        resolved = next(
+            (f.path for f in files if _key(f.path).rsplit("/", 1)[-1] == stem),
+            None,
+        )
+
+    backlinks = store.find_backlinks(resolved or note)
+    outgoing = store.get_wikilinks(resolved) if resolved else []
+
+    all_keys = set()
+    for f in files:
+        all_keys.update(wikilink_keys_for_path(f.path))
+    for link in outgoing:
+        link["resolved"] = link["target_key"] in all_keys
+
+    if json_output:
+        console.print(_json.dumps({
+            "note": note,
+            "resolved": resolved,
+            "backlinks": backlinks,
+            "outgoing": outgoing,
+        }, indent=2))
+        raise typer.Exit(0)
+
+    if resolved:
+        console.print(f"[bold]{resolved}[/bold]")
+    else:
+        console.print(
+            f"[yellow]No indexed note matched[/yellow] [bold]{note}[/bold] "
+            "— resolving links by name only."
+        )
+
+    if backlinks:
+        table = Table(title=f"Backlinks ({len(backlinks)})")
+        table.add_column("From", overflow="fold")
+        table.add_column("Line", justify="right")
+        table.add_column("Link", overflow="fold")
+        for b in backlinks:
+            table.add_row(b["source_path"], str(b["line"]), b["target_raw"])
+        console.print(table)
+    else:
+        console.print("[dim]No backlinks.[/dim]")
+
+    if outgoing:
+        table = Table(title=f"Outgoing links ({len(outgoing)})")
+        table.add_column("Line", justify="right")
+        table.add_column("Link", overflow="fold")
+        table.add_column("Target", overflow="fold")
+        table.add_column("Status")
+        for link in outgoing:
+            status = "[green]ok[/green]" if link["resolved"] else "[red]broken[/red]"
+            table.add_row(str(link["line"]), link["target_raw"], link["target_key"], status)
+        console.print(table)
+    elif resolved:
+        console.print("[dim]No outgoing links.[/dim]")
+
+
+@app.command()
+def secrets(
+    path: str = typer.Option(None, "--path", help="File or directory to scan (default: the vault)"),
+    min_severity: str = typer.Option("low", "--min-severity", help="Minimum severity: info, low, medium, high, critical"),
+    json_output: bool = typer.Option(False, "--json", help="Emit findings as JSON"),
+    entropy: bool = typer.Option(True, "--entropy/--no-entropy", help="Also flag high-entropy strings"),
+    exclude: str = typer.Option(None, "--exclude", help="Comma-separated globs to skip (e.g. 'Archive/*,*.tmp.md')"),
+    fail_on_found: bool = typer.Option(False, "--fail-on-found", help="Exit 1 when findings meet the threshold"),
+):
+    """Scan the vault for exposed secrets (API keys, tokens, private keys)."""
+    import json as _json
+    from memora.security.secrets import (
+        Severity,
+        at_least,
+        scan_text,
+        scan_vault,
+        summarize,
+    )
+
+    try:
+        minimum = Severity.parse(min_severity)
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(1)
+
+    config = get_config_or_exit()
+    excludes = [p.strip() for p in exclude.split(",") if p.strip()] if exclude else []
+
+    target = Path(path) if path else Path(config.vault_path)
+    if target.is_file():
+        try:
+            text = target.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            console.print(f"[red]Cannot read {target}:[/red] {exc}")
+            raise typer.Exit(1)
+        findings = scan_text(text, str(target), include_entropy=entropy)
+    elif target.is_dir():
+        findings = scan_vault(target, include_entropy=entropy, exclude=excludes)
+    else:
+        console.print(f"[red]Path not found:[/red] {target}")
+        raise typer.Exit(1)
+
+    findings = sorted(
+        at_least(findings, minimum),
+        key=lambda f: (-int(f.severity), f.file, f.line),
+    )
+
+    if json_output:
+        console.print(_json.dumps([f.to_dict() for f in findings], indent=2))
+        raise typer.Exit(1 if (fail_on_found and findings) else 0)
+
+    if not findings:
+        console.print(
+            f"[green]✓[/green] No secrets found at or above "
+            f"[bold]{minimum.name.lower()}[/bold] severity."
+        )
+        raise typer.Exit(0)
+
+    colors = {
+        Severity.CRITICAL: "bold red",
+        Severity.HIGH: "red",
+        Severity.MEDIUM: "yellow",
+        Severity.LOW: "dim",
+        Severity.INFO: "dim",
+    }
+    table = Table(title=f"Potential secrets ({len(findings)})", show_lines=False)
+    table.add_column("Severity", no_wrap=True)
+    table.add_column("Location", overflow="fold")
+    table.add_column("Type", overflow="fold")
+    table.add_column("Match (masked)", overflow="fold")
+    for f in findings:
+        table.add_row(
+            f"[{colors[f.severity]}]{f.severity.name}[/]",
+            f"{f.file}:{f.line}",
+            f.name,
+            f.masked,
+        )
+    console.print(table)
+
+    counts = summarize(findings)
+    console.print("  " + ", ".join(
+        f"{name}: {count}" for name, count in counts.items() if count
+    ))
+    console.print(
+        "[dim]Matches are masked. Move secrets to a password manager or a "
+        ".env outside the vault, then re-index.[/dim]"
+    )
+    if fail_on_found:
+        raise typer.Exit(1)
 
 
 @app.command()
