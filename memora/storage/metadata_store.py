@@ -159,6 +159,20 @@ class MetadataStore:
                 );
                 CREATE INDEX IF NOT EXISTS idx_sightings_first_seen
                     ON contradiction_sightings(first_seen);
+
+                -- Obsidian wikilinks ([[Note]]) extracted at index time.
+                -- These power backlink queries and the link-aware graph.
+                CREATE TABLE IF NOT EXISTS wikilinks (
+                    source_path TEXT NOT NULL,
+                    target_raw TEXT NOT NULL,
+                    target_key TEXT NOT NULL,
+                    line INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (source_path, target_key, line)
+                );
+                CREATE INDEX IF NOT EXISTS idx_wikilinks_key
+                    ON wikilinks(target_key);
+                CREATE INDEX IF NOT EXISTS idx_wikilinks_source
+                    ON wikilinks(source_path);
             """)
 
     @contextmanager
@@ -536,6 +550,79 @@ class MetadataStore:
             return [dict(r) for r in rows]
 
     # =========================================================================
+    # Wikilinks (Obsidian [[links]])
+    # =========================================================================
+
+    def replace_wikilinks(self, source_path: str,
+                          links: list[tuple[str, str, int]]) -> None:
+        """Replace every stored wikilink for a file.
+
+        ``links`` is a list of ``(target_raw, target_key, line)`` tuples.
+        """
+        with self._conn() as conn:
+            conn.execute(
+                "DELETE FROM wikilinks WHERE source_path = ?", (source_path,)
+            )
+            if links:
+                conn.executemany(
+                    """
+                    INSERT OR REPLACE INTO wikilinks
+                        (source_path, target_raw, target_key, line)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    [(source_path, raw, key, line) for raw, key, line in links],
+                )
+
+    def delete_wikilinks_for_source(self, source_path: str) -> None:
+        """Remove all outgoing wikilinks recorded for a file."""
+        with self._conn() as conn:
+            conn.execute(
+                "DELETE FROM wikilinks WHERE source_path = ?", (source_path,)
+            )
+
+    def get_wikilinks(self, source_path: str) -> list[dict]:
+        """Outgoing wikilinks for a file, ordered by line."""
+        with self._conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT source_path, target_raw, target_key, line
+                FROM wikilinks WHERE source_path = ?
+                ORDER BY line
+                """,
+                (source_path,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def find_backlinks(self, path: str) -> list[dict]:
+        """Links that point at ``path`` (by full path or by bare note name)."""
+        keys = wikilink_keys_for_path(path)
+        if not keys:
+            return []
+        placeholders = ",".join("?" for _ in keys)
+        with self._conn() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT source_path, target_raw, target_key, line
+                FROM wikilinks
+                WHERE target_key IN ({placeholders}) AND source_path != ?
+                ORDER BY source_path, line
+                """,
+                (*keys, path),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def all_wikilinks(self) -> list[dict]:
+        """Every stored wikilink (used by the graph)."""
+        with self._conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT source_path, target_raw, target_key, line
+                FROM wikilinks ORDER BY source_path, line
+                """
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    # =========================================================================
     # Knowledge Snapshots (for `memora diff`)
     # =========================================================================
 
@@ -615,6 +702,26 @@ def _escape_fts5_query(query: str) -> str:
     # Collapse whitespace
     escaped = ' '.join(escaped.split())
     return escaped
+
+
+def wikilink_keys_for_path(path: str) -> list[str]:
+    """Matching keys for a note path: full path key plus bare stem key.
+
+    ``"Projects/Threat Model.md"`` -> ``["projects/threat model", "threat model"]``
+    """
+    p = str(path).strip().replace("\\", "/")
+    while p.startswith("./"):
+        p = p[2:]
+    if p.lower().endswith(".md"):
+        p = p[:-3]
+    p = p.strip().lower()
+    if not p:
+        return []
+    keys = [p]
+    stem = p.rsplit("/", 1)[-1]
+    if stem and stem not in keys:
+        keys.append(stem)
+    return keys
 
 
 def compute_hash(content: str) -> str:
