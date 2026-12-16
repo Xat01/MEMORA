@@ -71,6 +71,12 @@ class ContradictionPair:
         }
 
 
+def pair_key(id_a: str, id_b: str) -> str:
+    """Stable key for a contradiction pair (order-independent)."""
+    lo, hi = sorted([id_a, id_b])
+    return f"{lo}::{hi}"
+
+
 def _sentences(text: str) -> List[str]:
     """Split text into lowercase sentences."""
     parts = re.split(r"[.!?\n]+", text)
@@ -167,11 +173,22 @@ class ContradictionDetector:
                  vector_search=None,
                  keyword_search=None,
                  similarity_threshold: float = 0.72,
-                 max_candidates: int = 200):
+                 max_candidates: int = 200,
+                 store=None,
+                 exclude_resolved: bool = True):
+        """
+        Args:
+            store: MetadataStore — enables resolution awareness. Resolved pairs
+                (user decisions) are excluded from results when
+                `exclude_resolved` is True.
+            exclude_resolved: Skip pairs the user already resolved/dismissed.
+        """
         self.vector_search = vector_search
         self.keyword_search = keyword_search
         self.similarity_threshold = similarity_threshold
         self.max_candidates = max_candidates
+        self.store = store
+        self.exclude_resolved = exclude_resolved
 
     def detect(self, sample_queries: Optional[List[str]] = None,
                k_per_query: int = 20) -> List[ContradictionPair]:
@@ -186,6 +203,13 @@ class ContradictionDetector:
         Returns:
             List of ContradictionPair sorted by confidence (desc).
         """
+        resolved: set = set()
+        if self.exclude_resolved and self.store is not None:
+            try:
+                resolved = self.store.resolved_pair_keys()
+            except Exception:
+                resolved = set()
+
         pairs: Dict[Tuple[str, str], ContradictionPair] = {}
 
         if self.vector_search is not None:
@@ -229,10 +253,62 @@ class ContradictionDetector:
                                  ra["content"], rb["content"], 0.0)
 
         results = sorted(pairs.values(), key=lambda p: p.confidence, reverse=True)
+        if resolved:
+            results = [p for p in results
+                       if pair_key(p.chunk_id_a, p.chunk_id_b) not in resolved]
         return [p for p in results if p.confidence > 0]
 
+    def resolve(self, pair: "ContradictionPair", resolution: str) -> bool:
+        """
+        Apply a user decision to a pair.
+
+        - 'a_over_b': record A supersedes B (via supersession lineage)
+        - 'b_over_a': record B supersedes A
+        - 'dismiss':  mark as reviewed, don't link anything
+
+        Returns True when the decision was recorded.
+        """
+        if resolution not in ("a_over_b", "b_over_a", "dismiss"):
+            return False
+
+        key = pair_key(pair.chunk_id_a, pair.chunk_id_b)
+        if self.store is not None:
+            self.store.add_resolution(key, resolution)
+
+        if resolution in ("a_over_b", "b_over_a") and self.store is not None:
+            winner = pair.file_path_a if resolution == "a_over_b" else pair.file_path_b
+            loser = pair.file_path_b if resolution == "a_over_b" else pair.file_path_a
+            reason = f"contradiction resolved ({', '.join(pair.signals)})"
+            self.store.add_supersession(winner, loser, reason=reason)
+        return True
+
     def _keyword_candidates(self) -> List[Tuple[str, str, dict, dict]]:
-        """Generate candidate pairs from keyword search probes (BM25 mode)."""
+        """Generate candidate pairs for BM25 mode.
+
+        Primary: read ALL indexed chunks directly from the FTS store (no probe
+        vocabulary needed). Fallback: keyword-search probes when direct read
+        is unavailable.
+        """
+        candidates: List[Tuple[str, str, dict, dict]] = []
+
+        store = getattr(self.keyword_search, "metadata_store", None)
+        if store is not None:
+            try:
+                rows = store.get_all_fts_chunks(limit=self.max_candidates * 2)
+                items = [{"chunk_id": r["chunk_id"], "file_path": r["file_path"],
+                          "content": r["content"]} for r in rows]
+                for i in range(len(items)):
+                    for j in range(i + 1, len(items)):
+                        a, b = items[i], items[j]
+                        if a["chunk_id"] == b["chunk_id"]:
+                            continue
+                        candidates.append((a["chunk_id"], b["chunk_id"], a, b))
+                if candidates:
+                    return candidates
+            except Exception:
+                pass
+
+        # Fallback: probe vocabulary
         probes = ["configuration", "decision", "requirements", "setup",
                   "performance", "architecture"]
         by_probe: List[List[dict]] = []
@@ -243,7 +319,6 @@ class ContradictionDetector:
             except Exception:
                 continue
 
-        candidates: List[Tuple[str, str, dict, dict]] = []
         for results in by_probe:
             items = [{
                 "chunk_id": r.chunk_id,

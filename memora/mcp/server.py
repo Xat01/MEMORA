@@ -318,6 +318,64 @@ class MemoraMCPServer:
                 logger.error(f"Find contradictions error: {e}")
                 raise ValueError(f"Error: {e}")
 
+        # resolve_contradiction tool
+        @self.server.tool()
+        async def resolve_contradiction(
+            chunk_id_a: str,
+            chunk_id_b: str,
+            resolution: str,
+        ) -> str:
+            """Resolve a contradiction pair found by find_contradictions.
+
+            resolution must be one of:
+              - "a_over_b": A supersedes B (B demoted in future searches)
+              - "b_over_a": B supersedes A (A demoted)
+              - "dismiss": reviewed, not a real contradiction (never re-reported)
+            """
+            try:
+                from memora.memory.contradiction import ContradictionDetector, pair_key
+
+                if resolution not in ("a_over_b", "b_over_a", "dismiss"):
+                    raise ValueError(f"Invalid resolution: {resolution}. "
+                                     "Use a_over_b, b_over_a, or dismiss")
+
+                mm = self.memory_manager
+                store = mm.indexer.metadata_store
+
+                # Pull the pair's file paths from the FTS index
+                paths: Dict[str, str] = {}
+                for cid in (chunk_id_a, chunk_id_b):
+                    chunks = store.get_chunks_by_id(cid)
+                    if chunks:
+                        paths[cid] = chunks[0]["file_path"]
+                if len(paths) < 2:
+                    raise ValueError("One or both chunk ids not found in the index")
+
+                from memora.memory.contradiction import ContradictionPair
+                pair = ContradictionPair(
+                    chunk_id_a=chunk_id_a, chunk_id_b=chunk_id_b,
+                    file_path_a=paths[chunk_id_a], file_path_b=paths[chunk_id_b],
+                    content_a="", content_b="",
+                    signals=["resolved-by-agent"],
+                )
+                detector = ContradictionDetector(
+                    vector_search=getattr(mm.hybrid_search, "vector_search", None),
+                    keyword_search=mm.hybrid_search.keyword_search,
+                    store=store,
+                )
+                detector.resolve(pair, resolution)
+                key = pair_key(chunk_id_a, chunk_id_b)
+
+                if resolution == "dismiss":
+                    return f"Pair {key} dismissed — will not be re-reported."
+                winner = paths[chunk_id_a] if resolution == "a_over_b" else paths[chunk_id_b]
+                loser = paths[chunk_id_b] if resolution == "a_over_b" else paths[chunk_id_a]
+                return (f"Resolved: '{loser}' superseded by '{winner}'. "
+                        "Future searches prefer the surviving note.")
+            except Exception as e:
+                logger.error(f"Resolve contradiction error: {e}")
+                raise ValueError(f"Error: {e}")
+
         # supersede_note tool
         @self.server.tool()
         async def supersede_note(
