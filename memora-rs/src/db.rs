@@ -56,6 +56,14 @@ pub struct DbStats {
     pub pending_vectors: i64,
 }
 
+#[derive(Debug, Clone)]
+pub struct PendingChunk {
+    pub id: String,
+    pub file_path: String,
+    pub heading_path: String,
+    pub content: String,
+}
+
 pub struct Store {
     conn: Connection,
 }
@@ -126,6 +134,31 @@ impl Store {
         self.conn.query_row("SELECT value FROM index_meta WHERE key = ?1", params![key], |r| r.get(0)).optional().map_err(Into::into)
     }
 
+    pub fn pending_chunks(&self, limit: usize) -> Result<Vec<PendingChunk>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT c.id, c.file_path, c.heading_path, f.content
+             FROM chunks_fts f JOIN chunks c ON c.id = f.chunk_id
+             WHERE c.embedding_status = 'pending' LIMIT ?1",
+        )?;
+        stmt.query_map(params![limit as i64], |r| {
+            Ok(PendingChunk { id: r.get(0)?, file_path: r.get(1)?, heading_path: r.get(2)?, content: r.get(3)? })
+        })?.collect::<rusqlite::Result<_>>().map_err(Into::into)
+    }
+
+    pub fn save_vectors(&mut self, items: &[(String, Vec<u8>)]) -> Result<usize> {
+        let tx = self.conn.transaction()?;
+        {
+            let mut ins = tx.prepare("INSERT OR REPLACE INTO chunk_vectors (chunk_id, vector) VALUES (?1, ?2)")?;
+            let mut upd = tx.prepare("UPDATE chunks SET embedding_status = 'indexed' WHERE id = ?1")?;
+            for (id, blob) in items {
+                ins.execute(params![id, blob])?;
+                upd.execute(params![id])?;
+            }
+        }
+        tx.commit()?;
+        Ok(items.len())
+    }
+
     pub fn stats(&self) -> Result<DbStats> {
         let q = |sql: &str| self.conn.query_row(sql, [], |r| r.get(0));
         Ok(DbStats {
@@ -157,8 +190,14 @@ mod tests {
         let f2 = FileMeta { content_hash: "h2".into(), ..f1.clone() };
         store.replace_file_chunks(&f2, &chunk_markdown("notes/a.md", "# Title\ngamma delta", 500)).unwrap();
         assert_eq!((fts_hits(&store, "alpha"), fts_hits(&store, "gamma")), (0, 1));
+        let pending = store.pending_chunks(10).unwrap();
+        assert_eq!(pending.len(), 1);
+        store.save_vectors(&[(pending[0].id.clone(), vec![0u8; 12])]).unwrap();
+        assert_eq!(store.stats().unwrap().pending_vectors, 0);
         store.delete_file("notes/a.md").unwrap();
         assert_eq!(store.stats().unwrap(), DbStats { files: 0, chunks: 0, pending_vectors: 0 });
         assert_eq!(fts_hits(&store, "gamma"), 0);
+        let vec_count: i64 = store.conn.query_row("SELECT COUNT(*) FROM chunk_vectors", [], |r| r.get(0)).unwrap();
+        assert_eq!(vec_count, 0);
     }
 }
