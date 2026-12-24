@@ -1,0 +1,164 @@
+use anyhow::Result;
+use rusqlite::{Connection, OptionalExtension, params};
+use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::chunker::Chunk;
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS files (
+    path TEXT PRIMARY KEY,
+    mtime_ms INTEGER NOT NULL,
+    size INTEGER NOT NULL,
+    content_hash TEXT NOT NULL,
+    indexed_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS chunks (
+    id TEXT PRIMARY KEY,
+    file_path TEXT NOT NULL REFERENCES files(path) ON DELETE CASCADE,
+    chunk_index INTEGER NOT NULL,
+    heading_path TEXT NOT NULL,
+    token_count INTEGER NOT NULL,
+    chunk_hash TEXT NOT NULL,
+    embedding_status TEXT NOT NULL DEFAULT 'pending',
+    created_at INTEGER NOT NULL
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
+    chunk_id UNINDEXED, content, heading_path, file_path,
+    tokenize='porter unicode61'
+);
+CREATE TABLE IF NOT EXISTS chunk_vectors (
+    chunk_id TEXT PRIMARY KEY REFERENCES chunks(id) ON DELETE CASCADE,
+    vector BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS index_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_chunks_file_path ON chunks(file_path);
+CREATE INDEX IF NOT EXISTS idx_chunks_embed_status ON chunks(embedding_status);
+";
+
+#[derive(Debug, Clone)]
+pub struct FileMeta {
+    pub path: String,
+    pub mtime_ms: i64,
+    pub size: i64,
+    pub content_hash: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DbStats {
+    pub files: i64,
+    pub chunks: i64,
+    pub pending_vectors: i64,
+}
+
+pub struct Store {
+    conn: Connection,
+}
+
+pub fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+impl Store {
+    pub fn open(path: &Path) -> Result<Self> {
+        if let Some(parent) = path.parent() && !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+        let conn = Connection::open(path)?;
+        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;")?;
+        conn.execute_batch(SCHEMA)?;
+        Ok(Self { conn })
+    }
+
+    pub fn get_file_hashes(&self) -> Result<HashMap<String, String>> {
+        let mut stmt = self.conn.prepare("SELECT path, content_hash FROM files")?;
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>().map_err(Into::into)
+    }
+
+    pub fn replace_file_chunks(&mut self, file: &FileMeta, chunks: &[Chunk]) -> Result<()> {
+        let ts = now_ms();
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM chunks_fts WHERE file_path = ?1", params![file.path])?;
+        tx.execute("DELETE FROM chunks WHERE file_path = ?1", params![file.path])?;
+        tx.execute(
+            "INSERT OR REPLACE INTO files (path, mtime_ms, size, content_hash, indexed_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![file.path, file.mtime_ms, file.size, file.content_hash, ts],
+        )?;
+        {
+            let mut ins_chunk = tx.prepare(
+                "INSERT INTO chunks (id, file_path, chunk_index, heading_path, token_count, chunk_hash, embedding_status, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7)",
+            )?;
+            let mut ins_fts = tx.prepare(
+                "INSERT INTO chunks_fts (chunk_id, content, heading_path, file_path) VALUES (?1, ?2, ?3, ?4)",
+            )?;
+            for c in chunks {
+                ins_chunk.execute(params![c.id, file.path, c.chunk_index as i64, c.heading_path, c.token_count as i64, c.chunk_hash, ts])?;
+                ins_fts.execute(params![c.id, c.content, c.heading_path, file.path])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn delete_file(&mut self, file_path: &str) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM chunks_fts WHERE file_path = ?1", params![file_path])?;
+        tx.execute("DELETE FROM files WHERE path = ?1", params![file_path])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn set_meta(&self, key: &str, value: &str) -> Result<()> {
+        self.conn.execute("INSERT OR REPLACE INTO index_meta (key, value) VALUES (?1, ?2)", params![key, value])?;
+        Ok(())
+    }
+
+    pub fn get_meta(&self, key: &str) -> Result<Option<String>> {
+        self.conn.query_row("SELECT value FROM index_meta WHERE key = ?1", params![key], |r| r.get(0)).optional().map_err(Into::into)
+    }
+
+    pub fn stats(&self) -> Result<DbStats> {
+        let q = |sql: &str| self.conn.query_row(sql, [], |r| r.get(0));
+        Ok(DbStats {
+            files: q("SELECT COUNT(*) FROM files")?,
+            chunks: q("SELECT COUNT(*) FROM chunks")?,
+            pending_vectors: q("SELECT COUNT(*) FROM chunks WHERE embedding_status = 'pending'")?,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chunker::chunk_markdown;
+    use tempfile::tempdir;
+
+    fn fts_hits(store: &Store, term: &str) -> i64 {
+        store.conn.query_row("SELECT COUNT(*) FROM chunks_fts WHERE chunks_fts MATCH ?1", params![term], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn replace_and_delete_keep_fts_in_sync() {
+        let dir = tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("memora.db")).unwrap();
+        let f1 = FileMeta { path: "notes/a.md".into(), mtime_ms: 1, size: 10, content_hash: "h1".into() };
+        store.replace_file_chunks(&f1, &chunk_markdown("notes/a.md", "# Title\nalpha beta", 500)).unwrap();
+        assert_eq!(store.stats().unwrap(), DbStats { files: 1, chunks: 1, pending_vectors: 1 });
+        assert_eq!(fts_hits(&store, "alpha"), 1);
+        let f2 = FileMeta { content_hash: "h2".into(), ..f1.clone() };
+        store.replace_file_chunks(&f2, &chunk_markdown("notes/a.md", "# Title\ngamma delta", 500)).unwrap();
+        assert_eq!((fts_hits(&store, "alpha"), fts_hits(&store, "gamma")), (0, 1));
+        store.delete_file("notes/a.md").unwrap();
+        assert_eq!(store.stats().unwrap(), DbStats { files: 0, chunks: 0, pending_vectors: 0 });
+        assert_eq!(fts_hits(&store, "gamma"), 0);
+    }
+}
