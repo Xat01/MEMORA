@@ -1,5 +1,5 @@
 use anyhow::Result;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params, params_from_iter};
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
@@ -64,6 +64,15 @@ pub struct PendingChunk {
     pub content: String,
 }
 
+#[derive(Debug, Clone)]
+pub struct FtsHit {
+    pub chunk_id: String,
+    pub file_path: String,
+    pub heading_path: String,
+    pub content: String,
+    pub rank: f64,
+}
+
 pub struct Store {
     conn: Connection,
 }
@@ -84,6 +93,44 @@ impl Store {
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;")?;
         conn.execute_batch(SCHEMA)?;
         Ok(Self { conn })
+    }
+
+    pub fn open_readonly(path: &Path) -> Result<Self> {
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let conn = Connection::open_with_flags(path, flags)?;
+        conn.execute_batch("PRAGMA busy_timeout=5000;")?;
+        Ok(Self { conn })
+    }
+
+    pub fn search_fts(&self, fts_query: &str, limit: usize) -> Result<Vec<FtsHit>> {
+        if fts_query.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT chunk_id, file_path, heading_path, content, bm25(chunks_fts) AS rank
+             FROM chunks_fts WHERE chunks_fts MATCH ?1 ORDER BY rank LIMIT ?2",
+        )?;
+        stmt.query_map(params![fts_query, limit as i64], |r| {
+            Ok(FtsHit { chunk_id: r.get(0)?, file_path: r.get(1)?, heading_path: r.get(2)?, content: r.get(3)?, rank: r.get(4)? })
+        })?.collect::<rusqlite::Result<_>>().map_err(Into::into)
+    }
+
+    pub fn load_all_vectors(&self) -> Result<Vec<(String, Vec<u8>)>> {
+        let mut stmt = self.conn.prepare("SELECT chunk_id, vector FROM chunk_vectors")?;
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>().map_err(Into::into)
+    }
+
+    pub fn fetch_chunks_by_ids(&self, ids: &[String]) -> Result<HashMap<String, (String, String, String)>> {
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let placeholders = vec!["?"; ids.len()].join(",");
+        let sql = format!("SELECT chunk_id, file_path, heading_path, content FROM chunks_fts WHERE chunk_id IN ({placeholders})");
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(ids.iter()), |r| {
+            Ok((r.get::<_, String>(0)?, (r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?)))
+        })?;
+        rows.collect::<rusqlite::Result<_>>().map_err(Into::into)
     }
 
     pub fn get_file_hashes(&self) -> Result<HashMap<String, String>> {
