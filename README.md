@@ -29,26 +29,27 @@ MEMORA V2 (`memora-rs/`) takes the opposite path:
 
 ## 🚀 60-Second Setup
 
-**Option A — Prebuilt binary (no Rust required):** grab the latest `memora` / `memora.exe` for Windows, macOS (`arm64` / `x64`), or Linux from **[GitHub Releases](https://github.com/Xat01/MEMORA/releases/latest)**.
+**Option A — Prebuilt binary (no Rust required):** download the latest archive for Windows, macOS (`arm64` / `x64`), or Linux from **[GitHub Releases](https://github.com/Xat01/MEMORA/releases/latest)**, extract it, and run `.\memora.exe setup` (`./memora setup` on macOS/Linux) inside that folder.
 
 **Option B — Build from source (requires Rust 1.88+):**
 ```bash
 git clone https://github.com/Xat01/MEMORA.git && cd MEMORA/memora-rs
-cargo build --release
+cargo install --path .
 ```
+*Installs `memora` permanently into `~/.cargo/bin` (on `PATH`) — safe even if you delete the cloned folder afterward. (Prefer `cargo build --release`? Run `.\target\release\memora.exe` instead.)*
 
-Then run **one command** — zero manual CLI afterward:
+Then run **one command from any folder** — zero manual CLI afterward:
 ```powershell
 # Preview every change first (writes nothing):
-.\memora.exe setup --dry-run
+memora setup --dry-run
 
 # Auto-detects installed AI apps, previews diffs, creates .bak backups, asks [y/N],
 # initializes ~/.memora/memora.db, and caches potion-base-8M once (offline after):
-.\memora.exe setup
+memora setup
 
 # Optional: point directly at an existing Obsidian vault / Markdown folder
 # (remembered automatically for future hooks & protects captured/* notes):
-.\memora.exe setup --vault "C:\path\to\your\notes"
+memora setup --vault "C:\path\to\your\notes"
 ```
 
 > Full guide & flags: **[memora-rs/README.md](memora-rs/README.md)** · Offline without a cached model? Add `--no-embed` — BM25 keyword search works immediately and vectors backfill on your next online run.
