@@ -9,7 +9,7 @@
 
 **Your AI forgets everything the moment you close a chat. MEMORA fixes that in one binary — no cloud, no Ollama, no Python venv. Zero-bloat hooks + optional built-in 3-tool MCP.**
 
-[Quickstart](#-60-second-setup) · [Why MEMORA](#-why-memora) · [Benchmarks](#-real-benchmarks) · [Supported Apps](#-works-automatically-in-5-ai-apps) · [V2 vs V1](#-rust-v2-vs-python-v1) · [Architecture](#-under-the-hood) · [Python V1](#-python-v1-full-mcp-suite)
+[Quickstart](#-60-second-setup) · [Why MEMORA](#-why-memora) · [Benchmarks](#-real-benchmarks) · [Supported Apps](#-works-automatically-in-7-ai-apps) · [V2 vs V1](#-rust-v2-vs-python-v1) · [Architecture](#-under-the-hood) · [Python V1](#-python-v1-full-mcp-suite)
 
 </div>
 

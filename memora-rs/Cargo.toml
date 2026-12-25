@@ -1,6 +1,6 @@
 [package]
 name = "memora"
-version = "0.1.0"
+version = "2.0.0"
 edition = "2024"
 description = "Local-first persistent memory CLI for AI agents (standalone Rust V2)"
 license = "MIT"
