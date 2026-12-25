@@ -1,316 +1,155 @@
-# MEMORA
+<div align="center">
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-emerald.svg)](LICENSE)
+![MEMORA V2 — Local-First Persistent Memory for AI Coding Agents](docs/images/memora-banner.png)
 
-> **Local-First Persistent Memory Infrastructure for AI Agents**
+[![Rust V2](https://img.shields.io/badge/Rust%20V2-6.45%20MB%20binary-10b981?style=flat-square&logo=rust)](memora-rs/README.md)
+[![SQLite FTS5](https://img.shields.io/badge/Storage-Single%20SQLite%20DB-06b6d4?style=flat-square&logo=sqlite)](#architecture)
+[![Zero Ollama](https://img.shields.io/badge/Embeddings-Zero%20Ollama%20%2F%20mmap-22c55e?style=flat-square)](#benchmarks)
+[![License: MIT](https://img.shields.io/badge/License-MIT-e2e8f0?style=flat-square)](LICENSE)
 
-MEMORA is an open-source, model-independent memory infrastructure that enables AI agents to maintain persistent, searchable knowledge across sessions using Retrieval-Augmented Generation (RAG) with plain Markdown notes as the single source of truth.
+**Your AI forgets everything the moment you close a chat. MEMORA fixes that in one binary — no cloud, no Ollama, no Python venv, no 2,500-token MCP bloat.**
 
-## ⚡ Two Editions: Rust V2 vs. Python V1
+[Quickstart](#-60-second-setup) · [Why MEMORA](#-why-memora) · [Benchmarks](#-real-benchmarks) · [Supported Apps](#-works-automatically-in-5-ai-apps) · [V2 vs V1](#-rust-v2-vs-python-v1) · [Architecture](#-under-the-hood) · [Python V1](#-python-v1-full-mcp-suite)
 
-| Edition | Best For | Runtime | Storage | Cold Hybrid Recall |
-| --- | --- | --- | --- | --- |
-| **[Rust V2 (`memora-rs/`)](memora-rs/README.md)** *(Recommended)* | Fast daily memory in Claude Code, Codex, Antigravity, OpenCode & Cursor | Single `6.45 MB` binary (no venv, no Ollama) | 1 file: `memora.db` (`3.17 MB`) | **`108 ms`** (`32 ms` `--fast`) |
-| **Python V1** *(Below)* | Full MCP suite, Obsidian graph UI, contradictions, lenses & knowledge diff | Python + venv + Ollama / OpenAI API | SQLite + ChromaDB (`23.8 MB`) | `~3,100 ms` |
+</div>
 
-**Rust V2 Setup — Zero-MCP Single Binary:**
+---
+
+## 🧠 Why MEMORA?
+
+Most "AI memory" tools make you trade one pain for another: heavy Docker stacks, background Ollama servers, fragile Python venvs, or 12+ MCP tool schemas silently eating **~2,000–3,000 tokens on every turn**.
+
+MEMORA V2 (`memora-rs/`) takes the opposite path:
+- **One portable `6.45 MB` binary** — SQLite FTS5 is bundled directly inside `memora.exe` / `memora`. No Python, no Node, no Docker.
+- **Zero-daemon semantic search** — Distilled `minishlab/potion-base-8M` embeddings run straight from a zero-copy `mmap` file. Auto-caches once (~30 MB), runs **100% offline forever after**.
+- **Plain Markdown stays yours** — Notes live as readable `.md` files in `~/.memora/notes/` (or your existing Obsidian vault). Never locked in, never uploaded.
+- **Zero-MCP token bloat** — Hooks inject only the top **~400 relevant tokens** in `~100 ms` — instead of shipping thousands of unused schema tokens every prompt.
+
+---
+
+## 🚀 60-Second Setup
+
+Zero manual CLI commands required after these 3 steps:
+
+```powershell
+# 1. Build one standalone binary (Windows / macOS / Linux)
+cd memora-rs
+cargo build --release
+
+# 2. Index your notes once (auto-caches potion-base-8M in ~/.memora/models/)
+.\target\release\memora.exe index --dir "C:\path\to\your\notes"
+#    Or omit --dir to use the auto-created ~/.memora/notes folder.
+
+# 3. Preview & wire every AI coding app you use (diff + .bak backups + [y/N])
+.\target\release\memora.exe setup --claude --codex --antigravity --opencode --cursor --dry-run
+.\target\release\memora.exe setup --claude --codex --antigravity --opencode --cursor
+```
+
+> Full guide & flags: **[memora-rs/README.md](memora-rs/README.md)** · First time offline? Pass `--no-embed` — BM25 keyword search works immediately and vectors backfill automatically on your next run.
+
+---
+
+## 🔌 Works Automatically in 5 AI Apps
+
+| Flag | Global Config (default) | Project Config (`--project <dir>`) | How It Fires |
+| --- | --- | --- | --- |
+| `--claude` | `~/.claude/settings.json` | `<dir>/.claude/settings.json` | `SessionStart` (`index`) + `UserPromptSubmit` (`recall --from-hook --budget 400`) |
+| `--codex` | `~/.codex/AGENTS.md` | `<dir>/AGENTS.md` | Managed `<!-- MEMORA:START/END -->` block |
+| `--opencode` | `~/.config/opencode/AGENTS.md` | `<dir>/AGENTS.md` | Managed `<!-- MEMORA:START/END -->` block *(deduped with `--codex`)* |
+| `--antigravity` | `~/.gemini/config/GEMINI.md` | `<dir>/GEMINI.md` | Managed `<!-- MEMORA:START/END -->` block |
+| `--cursor` | `<cwd>/.cursor/rules/memora.mdc` | `<dir>/.cursor/rules/memora.mdc` | `alwaysApply: true` rule |
+
+Every `setup` edit is **transparent and safe**: prints the exact diff, strips JSONC comments safely (preserving URLs & escapes), creates a timestamped `.bak` backup before modifying existing files, prompts `[y/N]`, and writes the **absolute binary path** so GUI apps never hit `ENOENT`.
+
+---
+
+## 📊 Real Benchmarks
+
+Measured on a real **107-note / 1,251-chunk** Obsidian vault on Windows (cold subprocess, zero warm daemon):
+
+| Metric | Python V1 (`Ollama` / `ONNX` + ChromaDB) | Rust V2 (`mmap` `potion-base-8M` + SQLite) | Improvement |
+| --- | ---: | ---: | --- |
+| **Cold Hybrid Recall** | `3,078 ms` | **`108 ms`** | **28× faster** *(32× w/ raw mmap)* |
+| **Cold BM25 Recall (`--fast`)** | `349 ms` | **`32 ms`** | **11× faster** |
+| **Storage Footprint** | `23.8 MB` (2 stores) | **`3.17 MB`** (1 file) | **7.5× smaller** |
+| **Embed All 1,251 Chunks (CPU)** | `61.8 s` (ONNX) | **`0.30 s`** | **~200× faster** |
+| **Paraphrase Recall (Hit@5)** | `62.5%` (BM25-only) | **`100.0%` (8/8)** | **+37.5 pts** |
+
+---
+
+## ⚔️ Rust V2 vs. Python V1
+
+Pick **Rust V2** for fast daily agent memory across coding tools. Keep **Python V1** if you want the full MCP server, semantic browser graph, contradiction scanner, lenses, or knowledge diff.
+
+**Rust V2 — Single Binary · Zero-MCP · Zero Ollama:**
 ![MEMORA Rust V2 Setup](docs/images/setup-rust-v2.png)
 
-**Python V1 Setup — Full MCP Server:**
+**Python V1 — Virtualenv · Ollama · 12 MCP Tools:**
 ![MEMORA Python V1 Setup](docs/images/setup-python-v1.png)
 
-> New to MEMORA? Start with the **[3-step Rust V2 Setup Guide](memora-rs/README.md#new-user-setup-guide-3-steps--zero-manual-cli-afterward)**. Continue below for Python V1 docs.
-
 ---
 
-## ✨ Features
+## 🏗 Under the Hood
 
-- **Obsidian Markdown as Source of Truth** — Your notes are never modified or altered during indexing.
-- **Dual Storage & Hybrid Search** — SQLite for metadata and BM25 keyword search (FTS5), paired with ChromaDB for semantic vector embeddings via Reciprocal Rank Fusion (RRF).
-- **High-Performance Batch Engine** — High-throughput indexing with SQLite WAL mode and native batch embedding generation (Ollama `/api/embed` & OpenAI batching).
-- **Instant MCP Handshake (<10ms)** — Lazy-loads storage drivers on tool execution, guaranteeing instant detection and connection in Claude Desktop and other MCP clients.
-- **Flexible Inference & Embeddings** — Built-in support for:
-  - **Local Ollama** (e.g. `nomic-embed-text`, `mxbai-embed-large`) — 100% private and offline.
-  - **OpenAI-compatible APIs** (OpenAI `text-embedding-3-small`, OpenRouter, Together AI, Fireworks, Azure OpenAI).
-  - **Self-hosted inference** (vLLM, LiteLLM, text-embeddings-inference, LM Studio).
-  - **Custom providers** via Python subclassing.
-- **Embedding-Free Mode** - Set `EMBEDDING_PROVIDER=none` to run with zero ML dependencies: pure BM25 keyword search via SQLite FTS5. Works on any machine - no Ollama, no GPU, no API keys. Perfect for Raspberry Pi, CI, or minimal setups.
-- **Memory Lenses** - Pre-configured search views (`--lens research`, `--lens code-review`, `--lens journaling`, `--lens decision-log`) that filter by tags, boost relevant categories, and re-weight keyword vs semantic scores. One vault, multiple personalities.
-- **Contradiction Detection** - `memora contradictions` scans your vault for notes that likely conflict (negation flips, opposing terms, numeric mismatches) and surfaces them with confidence scores. Works in both embedding and keyword-only modes.
-- **Query-Aware Reranking** - Optional `--rerank lexical` boosts results whose content actually matches your query terms (exact, early-position, and phrase matches). Zero dependencies; optional neural cross-encoder used automatically if `sentence-transformers` is installed.
-- **Knowledge Diff** - `memora diff --since 2w` is a changelog for your *knowledge*, not your files: what's new, what changed, what vanished, which contradictions appeared or got resolved, which notes superseded which. Snapshot mode and time-window mode; also available to AI agents via the `knowledge_diff` MCP tool.
-- **Memory Resurfacing** - Human memory decays without reinforcement; note stores don't. Every note's *memory strength* decays with an exponential half-life (default 90d). `memora resurface` pulls high-value, high-staleness notes back into attention — ranked by staleness × importance, superseded notes excluded. Also exposed to AI agents via the `resurface_memories` MCP tool ("ask me if these are still true").
-- **Answer Provenance** - Every search result carries a trust trail: source file, index time, embedding model, supersession lineage (`--prov` on CLI; automatically on `search_memory` / `get_context` via MCP). AI agents see exactly where each answer came from — including whether a note was superseded or flagged in a contradiction.
-- **Semantic Graph View** - `memora graph` renders your vault as an interactive knowledge graph in the browser — edges are *semantic similarity* (via ChromaDB ANN, Rust-backed HNSW), not just wikilinks. Works in BM25-only mode using keyword-overlap edges.
-- **Wikilinks & Backlinks** - MEMORA parses Obsidian `[[links]]` (aliases, headings, folders, embeds) at index time and stores them alongside the semantic index. `memora backlinks "Note"` shows which notes link to it and which it links to, with broken-link detection. These are the edges *you* wrote — a real Obsidian link graph, not just similarity.
-- **Full MCP Feature Parity** - Desktop AI agents (Claude Desktop, Cursor, any MCP client) get everything the CLI has: `search_memory` accepts `lens` and `rerank` params, plus new `list_lenses` and `find_contradictions` tools. If you only ever use MEMORA through your AI assistant, nothing is missing.
-- **Optional Rust Accelerator** - Install the `chunker_rs` wheel (`pip install chunker_rs`) for a 2-3x faster indexer on large vaults. Outputs are byte-identical to the Python chunker; MEMORA silently falls back when it's absent. Disable anytime with `MEMORA_DISABLE_RUST=1`.
-- **Incremental Indexing** - Fast hashing detects added, modified, and deleted notes; only processes what changed.
-- **Zero-Dependency Watch Mode** - `memora watch` keeps the index fresh automatically: a small poller detects added/modified/deleted notes and runs an incremental re-index (debounced). No `watchdog`/fsnotify, no extra installs — just MEMORA watching your vault.
-- **Model Context Protocol (MCP)** — Exposes memory tools directly to Claude Desktop, Cursor, Antigravity, and any MCP client.
-- **Security First** — Path traversal protection, zero external telemetry, local-first by design.
-- **Secret Scanner** - `memora secrets` scans your vault for exposed credentials (AWS, OpenAI, Anthropic, GitHub, Google, Slack, Stripe, Twilio and SendGrid keys, PEM private keys, JWTs, connection strings, and high-entropy strings) *before* they get embedded into agent memory. Findings are always masked; `--json` and `--fail-on-found` make it CI-ready, and `memora doctor` runs a high-confidence scan automatically.
-
----
-
-## 🚀 Installation
-
-### Option 1: Install as a global command (Recommended)
-
-Install once with [`pipx`](https://pipx.pypa.io) or [`uv tool`](https://docs.astral.sh/uv/concepts/tools/), then just type `memora` from anywhere — no venv activation, no `cd` into the repo:
-
-```bash
-# With pipx (isolates MEMORA in its own env, exposes `memora` on PATH)
-pipx install git+https://github.com/Xat01/MEMORA.git@TestRe
-
-# Or with uv
-uv tool install git+https://github.com/Xat01/MEMORA.git@TestRe
-```
-
-Config + data live in a per-user directory (no repo checkout needed):
-- **Windows:** `%LOCALAPPDATA%\MEMORA`
-- **macOS:** `~/Library/Application Support/MEMORA`
-- **Linux:** `~/.local/share/memora` (or `~/.memora`)
-
-Then: `memora init` → `memora ingest` → `memora search "query"`.
-
-### Option 2: Using `uv` in a repo checkout (Development)
-
-[uv](https://github.com/astral-sh/uv) provides instant virtualenv creation and package management.
-
-```bash
-git clone https://github.com/Xat01/MEMORA.git
-cd MEMORA
-
-uv venv
-uv pip install -e .
-```
-
-Run with `uv run memora <command>` or activate the venv first.
-
-### Option 3: Using `pip`
-
-```bash
-# Install directly from Git branch
-pip install git+https://github.com/Xat01/MEMORA.git@TestRe
-
-# Or clone and install locally
-git clone https://github.com/Xat01/MEMORA.git
-cd MEMORA
-pip install -e .
-```
-
-> **Windows Tip**: On Windows, you can always invoke MEMORA directly via the Python launcher using `py -m memora <command>` or `python -m memora <command>`.
-
----
-
-## 🏁 Quick Start
-
-### 1. Initialize Configuration
-Run the automatic initialization wizard in your workspace:
-```bash
-# With uv:
-uv run memora init
-
-# With standard Python:
-py -m memora init --vault "C:\path\to\your\Obsidian\Vault"
-# (On macOS/Linux: memora init --vault "/path/to/vault")
-```
-
-If you don't pass `--vault`, MEMORA will automatically scan standard locations (Documents, Notes, etc.) and auto-detect your vault.
-
-### 2. Choose Your Embedding Provider
-
-Edit the generated `.env` file:
-
-#### Option A: Local Ollama (Default, Free & Offline)
-```ini
-EMBEDDING_PROVIDER=ollama
-EMBEDDING_MODEL=nomic-embed-text
-EMBEDDING_DIMENSIONS=768
-OLLAMA_HOST=http://localhost:11434
-```
-Ensure Ollama is running (`ollama serve`) and pull the model:
-```bash
-uv run memora pull-model
-# or: py -m memora pull-model
-```
-
-#### Option B: OpenAI / OpenRouter / Cloud Inference
-```ini
-EMBEDDING_PROVIDER=openai
-EMBEDDING_API_KEY=sk-...
-EMBEDDING_MODEL=text-embedding-3-small
-EMBEDDING_DIMENSIONS=1536
-
-# Optional: Custom endpoint (OpenRouter, Together AI, Azure, vLLM)
-# EMBEDDING_API_BASE=https://openrouter.ai/api/v1
-```
-
-### 3. Verify Health
-Run diagnostics to verify Python environment, database integrity, and embedding connectivity:
-```bash
-uv run memora doctor
-# or: py -m memora doctor
-```
-
-### 4. Ingest Your Vault
-Index your notes into MEMORA (processes ~1,000 chunks in a few minutes, with subsequent incremental runs taking ~1s):
-```bash
-uv run memora ingest
-# or: py -m memora ingest
-```
-
-### 5. Test Search
-Test hybrid retrieval from your terminal:
-```bash
-uv run memora search "cybersecurity"
-# or: py -m memora search "cybersecurity"
+```text
+Plain Markdown Notes (~/.memora/notes or Obsidian vault)
+          │
+          ▼
+  UTF-8-Safe Chunker + SHA-256 Incremental Diff
+          │
+     ┌────┴──────────────────────────────────┐
+     ▼                                       ▼
+Single memora.db (WAL, Bundled SQLite)   Zero-Copy mmap Model2Vec
+• files & chunks metadata                • minishlab/potion-base-8M
+• chunks_fts (FTS5 + Porter stem)        • 256-dim L2-norm f32 BLOBs
+• chunk_vectors (ON DELETE CASCADE)      • offline auto-backfill queue
+     │                                       │
+     └───────────────────┬───────────────────┘
+                         ▼
+       BM25-Weighted RRF (1.5 / (60+r) + 1.0 / (60+r))
+                         │
+                         ▼
+       memora recall --budget 400  →  Claude / Codex / Antigravity / OpenCode / Cursor
 ```
 
 ---
 
-## 🤖 Claude Desktop & MCP Integration
+<details>
+<summary><h2>🐍 Python V1 (Full MCP Suite — Legacy Setup & Features)</h2></summary>
 
-MEMORA exposes 5 high-level tools over the **Model Context Protocol (MCP)** via standard I/O:
+Python V1 remains intact on `master` for users who want MCP-native tooling alongside the Rust V2 core.
 
-* `search_memory` — Hybrid semantic + keyword search across all indexed notes.
-* `get_context` — Retrieve structured context chunks for any topic.
-* `memorize` — Capture new insights and summaries back into your vault.
-* `list_sources` — Show all indexed files and chunk counts (unlimited).
-* `reindex` — Trigger full vault re-indexing on demand.
+**Install & Quickstart:**
+```bash
+uv tool install git+https://github.com/Xat01/MEMORA.git@TestRe   # or: uv venv && uv pip install -e .
+uv run memora init --vault "C:\path\to\Obsidian\Vault"
+ollama serve && uv run memora pull-model                          # or configure EMBEDDING_PROVIDER=openai / none
+uv run memora ingest && uv run memora doctor
+```
 
-### Configuration (`claude_desktop_config.json`)
-
-Edit your Claude Desktop config file:
-* **Windows**: `%APPDATA%\Claude\claude_desktop_config.json`
-* **macOS**: `~/Library/Application Support/Claude/claude_desktop_config.json`
-
-#### Option 1: Using `uv` (Recommended)
+**MCP Config (`claude_desktop_config.json` / Cursor):**
 ```json
 {
   "mcpServers": {
     "memora": {
       "command": "uv",
-      "args": [
-        "--directory",
-        "C:\\path\\to\\MEMORA",
-        "run",
-        "memora",
-        "mcp"
-      ],
-      "env": {
-        "VAULT_PATH": "C:\\path\\to\\your\\Obsidian\\Vault",
-        "PYTHONUNBUFFERED": "1"
-      }
+      "args": ["--directory", "C:\\path\\to\\MEMORA", "run", "memora", "mcp"],
+      "env": { "VAULT_PATH": "C:\\path\\to\\Obsidian\\Vault", "PYTHONUNBUFFERED": "1" }
     }
   }
 }
 ```
 
-#### Option 2: Using `uvx` (Zero Local Setup)
-```json
-{
-  "mcpServers": {
-    "memora": {
-      "command": "uvx",
-      "args": [
-        "--from",
-        "git+https://github.com/Xat01/MEMORA.git@TestRe",
-        "memora",
-        "mcp"
-      ],
-      "env": {
-        "VAULT_PATH": "C:\\path\\to\\your\\Obsidian\\Vault",
-        "PYTHONUNBUFFERED": "1"
-      }
-    }
-  }
-}
-```
+**V1 Exclusive Features:** `memora lenses` (`research`, `code-review`, `journaling`, `decision-log`) · `memora contradictions` · `memora diff --since 2w` · `memora resurface` · `memora graph` (semantic browser graph) · `memora backlinks` · `memora secrets` (CI-ready credential scanner) · `memora watch` · full answer provenance. See [docs/INSTALLATION.md](docs/INSTALLATION.md) and [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 
-#### Option 3: Using Python Launcher (`py` / `python`)
-```json
-{
-  "mcpServers": {
-    "memora": {
-      "command": "py",
-      "args": ["-u", "-m", "memora", "mcp"],
-      "env": {
-        "VAULT_PATH": "C:\\path\\to\\your\\Obsidian\\Vault",
-        "PYTHONUNBUFFERED": "1"
-      }
-    }
-  }
-}
-```
-
-*(On macOS/Linux, set `"command": "python3"`)*
-
-Restart Claude Desktop, and the hammer icon will immediately turn green with all 5 memory tools ready to use.
+</details>
 
 ---
 
-## 🛠️ CLI Commands
+<div align="center">
 
-| Command | Description |
-|---|---|
-| `memora init` | Initialize configuration (`.env`) with vault auto-discovery |
-| `memora doctor` | Run system diagnostics and verify connectivity |
-| `memora status` | Show database statistics, files tracked, and chunk counts |
-| `memora ingest` | Ingest vault (incremental by default) |
-| `memora ingest --full` | Full re-index (rebuilds entire database) |
-| `memora watch` | Watch the vault and auto-reindex on changes (zero dependencies) |
-| `memora watch --no-initial` | Watch without an initial index pass |
-| `memora search "query"` | Search knowledge using hybrid retrieval |
-| `memora search "q" --lens research` | Search through a lens (code-review, research, journaling, decision-log) |
-| `memora search "q" --rerank lexical` | Re-rank results by query-term relevance |
-| `memora search "q" --prov` | Show provenance: source, index time, embedding model, supersession lineage |
-| `memora contradictions` | Find notes that likely contradict each other |
-| `memora diff --since 2w` | Knowledge changelog: new/changed/vanished notes, new contradictions, lineage events |
-| `memora diff` | Diff against last snapshot (first run creates baseline) |
-| `memora resurface` | Surface stale but valuable notes you haven't touched — "still true?" |
-| `memora secrets` | Scan for exposed secrets (API keys, tokens, private keys); matches are masked |
-| `memora secrets --json --fail-on-found` | CI gate: emit JSON and exit 1 when secrets are found |
-| `memora graph` | Render a semantic similarity graph of your vault in the browser |
-| `memora backlinks "Note"` | Show notes that link to a note, plus outgoing links (Obsidian wikilinks) |
-| `memora check-provider` | Verify connection to configured embedding provider |
-| `memora pull-model` | Download embedding model in Ollama |
-| `memora mcp` | Start MCP server (stdio transport for AI clients) |
+Built for developers who got tired of babysitting virtualenvs and embedding daemons.
 
----
+**[MIT License](LICENSE)** · Made by [Xat01](https://github.com/Xat01) & contributors
 
-## 🏗️ Architecture
-
-```
-Obsidian Markdown Vault
-         │
-         ▼
-  Vault Reader & Chunker
-         │
-    ┌────┴──────────────────────────┐
-    ▼                               ▼
-SQLite (WAL + FTS5)        Embedding Provider
-Metadata & Keyword         (Ollama / OpenAI / vLLM)
-Search                              │
-    │                               ▼
-    │                           ChromaDB
-    │                           Semantic Vector Search
-    │                               │
-    └──────────────┬────────────────┘
-                   ▼
-         Hybrid Search (RRF)
-                   │
-                   ▼
-       MEMORA MCP Server (stdio)
-                   │
-    ┌──────────────┴──────────────┐
-    ▼                             ▼
-Claude Desktop              Antigravity / Cursor
-```
-
----
-
-## 📄 License
-
-MIT License — see [LICENSE](LICENSE) for details.
+</div>
