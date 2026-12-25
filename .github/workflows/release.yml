@@ -1,0 +1,110 @@
+name: Release Rust V2 Binaries
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.asset }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            asset: memora-windows-x86_64.zip
+            bin: memora.exe
+            run_tests: true
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            asset: memora-linux-x86_64.tar.gz
+            bin: memora
+            run_tests: true
+          - os: macos-14
+            target: aarch64-apple-darwin
+            asset: memora-macos-arm64.tar.gz
+            bin: memora
+            run_tests: true
+          - os: macos-14
+            target: x86_64-apple-darwin
+            asset: memora-macos-x86_64.tar.gz
+            bin: memora
+            run_tests: false
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux OpenSSL dev headers
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libssl-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Run unit tests
+        if: matrix.run_tests
+        working-directory: memora-rs
+        env:
+          OPENSSL_STATIC: ${{ runner.os == 'Linux' && '1' || '' }}
+        run: cargo test --lib
+
+      - name: Build release binary
+        working-directory: memora-rs
+        env:
+          OPENSSL_STATIC: ${{ runner.os == 'Linux' && '1' || '' }}
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Verify OpenSSL is statically linked on Linux
+        if: runner.os == 'Linux'
+        working-directory: memora-rs
+        run: "! ldd target/${{ matrix.target }}/release/${{ matrix.bin }} | grep -q libssl"
+
+      - name: Package (Windows zip)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: memora-rs
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Compress-Archive -Path "target/${{ matrix.target }}/release/${{ matrix.bin }}","README.md","LICENSE" -DestinationPath "dist/${{ matrix.asset }}" -Force
+
+      - name: Package (Unix tar.gz)
+        if: runner.os != 'Windows'
+        working-directory: memora-rs
+        run: |
+          mkdir -p dist
+          cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" README.md LICENSE dist/
+          chmod +x "dist/${{ matrix.bin }}"
+          tar -czf "dist/${{ matrix.asset }}" -C dist "${{ matrix.bin }}" README.md LICENSE
+          rm "dist/${{ matrix.bin }}" dist/README.md dist/LICENSE
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: memora-rs/dist/${{ matrix.asset }}
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: dist
+        run: sha256sum * > SHA256SUMS.txt
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
