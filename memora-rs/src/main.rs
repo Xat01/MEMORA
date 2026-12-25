@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use memora::db::Store;
 use memora::embedder::{MmapEmbedder, offline_env_set, resolve_or_download_model};
-use memora::indexer::{backfill_embeddings, index_directory};
+use memora::indexer::{backfill_embeddings, index_vault, remember_vault_dir, resolve_index_dir};
 use memora::recall::{format_for_prompt, recall};
 use memora::save::save_note;
 use memora::setup::{
@@ -124,13 +124,14 @@ fn main() -> Result<()> {
     let base = default_home()?;
     match cli.command {
         Commands::Index { dir, db, full, no_embed, model_dir } => {
-            let notes_dir = match dir {
-                Some(p) => p,
-                None => { let d = base.join("notes"); fs::create_dir_all(&d)?; d }
-            };
+            let default_notes = base.join("notes");
             let db_path = db.unwrap_or_else(|| base.join("memora.db"));
             let mut store = Store::open(&db_path)?;
-            let s = index_directory(&mut store, &notes_dir, full)?;
+            let (notes_dir, was_explicit) = resolve_index_dir(&store, dir, &default_notes)?;
+            let s = index_vault(&mut store, &notes_dir, Some(&default_notes.join("captured")), full)?;
+            if was_explicit {
+                remember_vault_dir(&store, &notes_dir)?;
+            }
 
             let (mut embedded, mut embed_ms) = (0usize, 0u128);
             if !no_embed && store.stats()?.pending_vectors > 0 {

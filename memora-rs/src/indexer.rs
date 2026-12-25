@@ -1,7 +1,7 @@
 use anyhow::Result;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Instant, UNIX_EPOCH};
 use walkdir::{DirEntry, WalkDir};
 
@@ -24,18 +24,27 @@ fn should_descend(entry: &DirEntry) -> bool {
     entry.depth() == 0 || entry.file_name().to_str().is_some_and(|n| !n.starts_with('.') && n != "node_modules" && n != "target")
 }
 
-pub fn index_directory(store: &mut Store, root: &Path, full: bool) -> Result<IndexStats> {
-    let t0 = Instant::now();
-    let existing = store.get_file_hashes()?;
-    let (mut seen, mut stats) = (HashSet::new(), IndexStats::default());
-
-    for entry in WalkDir::new(root).follow_links(false).into_iter().filter_entry(should_descend) {
+#[allow(clippy::too_many_arguments)]
+fn walk_and_index(
+    store: &mut Store,
+    base_dir: &Path,
+    prefix: Option<&str>,
+    existing: &HashMap<String, String>,
+    seen: &mut HashSet<String>,
+    stats: &mut IndexStats,
+    full: bool,
+) -> Result<()> {
+    for entry in WalkDir::new(base_dir).follow_links(false).into_iter().filter_entry(should_descend) {
         let Ok(entry) = entry else { stats.errors += 1; continue; };
         let is_md = entry.file_type().is_file()
             && entry.path().extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("md"));
         if !is_md { continue; }
-        let Ok(rel_path) = entry.path().strip_prefix(root) else { stats.errors += 1; continue; };
-        let rel = rel_path.to_string_lossy().replace('\\', "/");
+        let Ok(rel_path) = entry.path().strip_prefix(base_dir) else { stats.errors += 1; continue; };
+        let raw_rel = rel_path.to_string_lossy().replace('\\', "/");
+        let rel = match prefix {
+            Some(p) => format!("{p}/{raw_rel}"),
+            None => raw_rel,
+        };
         seen.insert(rel.clone());
         stats.processed += 1;
 
@@ -53,6 +62,28 @@ pub fn index_directory(store: &mut Store, root: &Path, full: bool) -> Result<Ind
         stats.indexed += 1;
         stats.chunks_written += chunks.len();
     }
+    Ok(())
+}
+
+pub fn index_directory(store: &mut Store, root: &Path, full: bool) -> Result<IndexStats> {
+    index_vault(store, root, None, full)
+}
+
+pub fn index_vault(store: &mut Store, root: &Path, captured_dir: Option<&Path>, full: bool) -> Result<IndexStats> {
+    let t0 = Instant::now();
+    let existing = store.get_file_hashes()?;
+    let (mut seen, mut stats) = (HashSet::new(), IndexStats::default());
+
+    walk_and_index(store, root, None, &existing, &mut seen, &mut stats, full)?;
+    if let Some(cap) = captured_dir && cap.is_dir() {
+        let same_dir = matches!(
+            (fs::canonicalize(cap), fs::canonicalize(root.join("captured"))),
+            (Ok(a), Ok(b)) if a == b
+        );
+        if !same_dir {
+            walk_and_index(store, cap, Some("captured"), &existing, &mut seen, &mut stats, full)?;
+        }
+    }
 
     for old_path in existing.keys().filter(|p| !seen.contains(*p)) {
         store.delete_file(old_path)?;
@@ -61,6 +92,25 @@ pub fn index_directory(store: &mut Store, root: &Path, full: bool) -> Result<Ind
     store.set_meta("last_indexed", &now_ms().to_string())?;
     stats.duration_ms = t0.elapsed().as_millis();
     Ok(stats)
+}
+
+pub fn resolve_index_dir(store: &Store, explicit_dir: Option<PathBuf>, default_notes: &Path) -> Result<(PathBuf, bool)> {
+    if let Some(d) = explicit_dir {
+        return Ok((d, true));
+    }
+    if let Some(saved) = store.get_meta("vault_dir")? {
+        let p = PathBuf::from(saved);
+        if p.is_dir() {
+            return Ok((p, false));
+        }
+    }
+    fs::create_dir_all(default_notes)?;
+    Ok((default_notes.to_path_buf(), false))
+}
+
+pub fn remember_vault_dir(store: &Store, dir: &Path) -> Result<()> {
+    let canonical = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    store.set_meta("vault_dir", &canonical.to_string_lossy())
 }
 
 pub fn backfill_embeddings(store: &mut Store, embedder: &MmapEmbedder) -> Result<usize> {
@@ -87,6 +137,7 @@ pub fn backfill_embeddings(store: &mut Store, embedder: &MmapEmbedder) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::save::save_note;
     use tempfile::tempdir;
 
     #[test]
@@ -116,5 +167,36 @@ mod tests {
         assert_eq!(backfill_embeddings(&mut store, &emb).unwrap(), 1);
         assert_eq!(store.stats().unwrap().pending_vectors, 0);
         assert_eq!(store.get_meta("embedding_model").unwrap().as_deref(), Some(DEFAULT_MODEL_ID));
+    }
+
+    #[test]
+    fn protects_captured_notes_remembers_vault_and_prunes_deleted_captures() {
+        let dir = tempdir().unwrap();
+        let vault = dir.path().join("ext_vault");
+        let default_notes = dir.path().join("notes");
+        fs::create_dir_all(&vault).unwrap();
+        fs::write(vault.join("v.md"), "# Vault\nexternal content").unwrap();
+        let mut store = Store::open(&dir.path().join("memora.db")).unwrap();
+
+        let saved = save_note(&mut store, &default_notes, "keep me", Some("Saved"), &[], Some("test"), None).unwrap();
+        let cap_dir = default_notes.join("captured");
+
+        // (a) External vault index preserves captured/* notes
+        let (resolved, explicit) = resolve_index_dir(&store, Some(vault.clone()), &default_notes).unwrap();
+        assert!(explicit);
+        let s1 = index_vault(&mut store, &resolved, Some(&cap_dir), false).unwrap();
+        assert_eq!((s1.indexed, s1.skipped, s1.deleted), (1, 1, 0));
+        remember_vault_dir(&store, &resolved).unwrap();
+
+        // (b) Bare index resolves back to remembered external vault without wiping it
+        let (bare_dir, bare_explicit) = resolve_index_dir(&store, None, &default_notes).unwrap();
+        assert!(!bare_explicit);
+        let s2 = index_vault(&mut store, &bare_dir, Some(&cap_dir), false).unwrap();
+        assert_eq!((s2.indexed, s2.skipped, s2.deleted), (0, 2, 0));
+
+        // (c) Deleting a captured file on disk prunes it (no ghost note)
+        fs::remove_file(&saved.file_path).unwrap();
+        let s3 = index_vault(&mut store, &bare_dir, Some(&cap_dir), false).unwrap();
+        assert_eq!(s3.deleted, 1);
     }
 }
