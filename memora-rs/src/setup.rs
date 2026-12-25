@@ -137,6 +137,55 @@ pub fn plan_antigravity_rule(gemini_path: &Path, exe_path: &Path) -> Result<Plan
     plan_managed_markdown(gemini_path, exe_path, "Antigravity GEMINI.md", "antigravity")
 }
 
+pub fn plan_gemini_rule(gemini_path: &Path, exe_path: &Path) -> Result<PlannedChange> {
+    plan_managed_markdown(gemini_path, exe_path, "Gemini CLI GEMINI.md", "gemini")
+}
+
+pub fn plan_shared_gemini(gemini_path: &Path, exe_path: &Path) -> Result<PlannedChange> {
+    plan_managed_markdown(gemini_path, exe_path, "Antigravity / Gemini CLI GEMINI.md", "gemini")
+}
+
+pub fn claude_desktop_config_paths() -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    if let Some(cfg) = dirs::config_dir() {
+        paths.push(cfg.join("Claude/claude_desktop_config.json"));
+    }
+    #[cfg(windows)]
+    if let Some(local) = dirs::data_local_dir()
+        && let Ok(entries) = fs::read_dir(local.join("Packages"))
+    {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if name.to_string_lossy().starts_with("Claude_") {
+                let roaming = entry.path().join("LocalCache/Roaming/Claude");
+                if roaming.is_dir() {
+                    let cand = roaming.join("claude_desktop_config.json");
+                    if !paths.contains(&cand) { paths.push(cand); }
+                }
+            }
+        }
+    }
+    paths
+}
+
+pub fn plan_claude_desktop(config_path: &Path, exe_path: &Path) -> Result<PlannedChange> {
+    let before = if config_path.exists() { Some(fs::read_to_string(config_path)?) } else { None };
+    let mut root: Value = match &before {
+        Some(raw) if !raw.trim().is_empty() => serde_json::from_str(&strip_jsonc_comments(raw))
+            .with_context(|| format!("invalid JSON/JSONC in {}", config_path.display()))?,
+        _ => json!({}),
+    };
+    let obj = root.as_object_mut().ok_or_else(|| anyhow!("{} root must be a JSON object", config_path.display()))?;
+    let servers = obj.entry("mcpServers").or_insert_with(|| json!({}));
+    if !servers.is_object() { *servers = json!({}); }
+    servers.as_object_mut().unwrap().insert(
+        "memora".into(),
+        json!({ "command": exe_path.to_string_lossy(), "args": ["mcp"] }),
+    );
+    let after = format!("{}\n", serde_json::to_string_pretty(&root)?);
+    Ok(PlannedChange { label: "Claude Desktop MCP", path: config_path.to_path_buf(), before, after })
+}
+
 pub fn plan_cursor_rule(rule_path: &Path, exe_path: &Path) -> Result<PlannedChange> {
     let before = if rule_path.exists() { Some(fs::read_to_string(rule_path)?) } else { None };
     let after = format!(
@@ -246,5 +295,19 @@ mod tests {
         apply_change(&o1).unwrap();
         assert!(fs::read_to_string(&oc).unwrap().contains("--source opencode"));
         assert!(plan_opencode_agents(&oc, exe).unwrap().is_noop());
+
+        let gcli = dir.path().join("gcli/GEMINI.md");
+        apply_change(&plan_gemini_rule(&gcli, exe).unwrap()).unwrap();
+        assert!(fs::read_to_string(&gcli).unwrap().contains("--source gemini"));
+        assert!(plan_gemini_rule(&gcli, exe).unwrap().is_noop());
+
+        let cd = dir.path().join("claude_desktop_config.json");
+        fs::write(&cd, r#"{"mcpServers":{"other":{"command":"x"},"memora":{"command":"old\\memora-server.exe","cwd":"C:\\old","env":{"A":"1"}}},"preferences":{}}"#).unwrap();
+        let cd_plan = plan_claude_desktop(&cd, Path::new(r"C:\bin\memora.exe")).unwrap();
+        apply_change(&cd_plan).unwrap();
+        let v: Value = serde_json::from_str(&fs::read_to_string(&cd).unwrap()).unwrap();
+        assert_eq!(v["mcpServers"]["memora"], json!({"command": r"C:\bin\memora.exe", "args": ["mcp"]}));
+        assert!(v["mcpServers"]["memora"].get("cwd").is_none() && v["mcpServers"]["other"]["command"] == "x");
+        assert!(plan_claude_desktop(&cd, Path::new(r"C:\bin\memora.exe")).unwrap().is_noop());
     }
 }

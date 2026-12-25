@@ -11,8 +11,9 @@ use memora::indexer::{backfill_embeddings, index_vault, remember_vault_dir, reso
 use memora::recall::{format_for_prompt, recall};
 use memora::save::save_note;
 use memora::setup::{
-    apply_change, format_diff_preview, plan_antigravity_rule, plan_claude_settings,
-    plan_codex_agents, plan_cursor_rule, plan_opencode_agents, plan_shared_agents,
+    apply_change, claude_desktop_config_paths, format_diff_preview, plan_antigravity_rule,
+    plan_claude_desktop, plan_claude_settings, plan_codex_agents, plan_cursor_rule,
+    plan_gemini_rule, plan_opencode_agents, plan_shared_agents, plan_shared_gemini,
 };
 
 #[derive(Parser)]
@@ -73,16 +74,29 @@ enum Commands {
         #[arg(long)]
         model_dir: Option<PathBuf>,
     },
-    /// Wire MEMORA into Claude Code, Codex, Cursor, Antigravity, and/or OpenCode
+    /// Run thin 3-tool stdio MCP server (for Claude Desktop & MCP clients)
+    Mcp {
+        #[arg(long)]
+        db: Option<PathBuf>,
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        #[arg(long)]
+        model_dir: Option<PathBuf>,
+    },
+    /// Wire MEMORA into Claude Code, Claude Desktop, Codex, Cursor, Antigravity, Gemini CLI & OpenCode
     Setup {
         #[arg(long)]
         claude: bool,
+        #[arg(long)]
+        claude_desktop: bool,
         #[arg(long)]
         codex: bool,
         #[arg(long)]
         cursor: bool,
         #[arg(long)]
         antigravity: bool,
+        #[arg(long)]
+        gemini: bool,
         #[arg(long)]
         opencode: bool,
         #[arg(long)]
@@ -188,11 +202,23 @@ fn main() -> Result<()> {
                 print!("{formatted}");
             }
         }
-        Commands::Setup { claude, codex, cursor, antigravity, opencode, all, project, yes, dry_run, exe } => {
-            let (do_claude, do_codex, do_cursor, do_agy, do_oc) =
-                (claude || all, codex || all, cursor || all, antigravity || all, opencode || all);
-            if !(do_claude || do_codex || do_cursor || do_agy || do_oc) {
-                return Err(anyhow!("specify at least one target: --claude, --codex, --cursor, --antigravity, --opencode, or --all"));
+        Commands::Mcp { db, dir, model_dir } => {
+            let db_path = db.unwrap_or_else(|| base.join("memora.db"));
+            let notes_dir = dir.unwrap_or_else(|| base.join("notes"));
+            memora::mcp::run_stdio(&base, &db_path, &notes_dir, model_dir.as_deref())?;
+        }
+        Commands::Setup { claude, claude_desktop, codex, cursor, antigravity, gemini, opencode, all, project, yes, dry_run, exe } => {
+            let (do_claude, do_desktop, do_codex, do_cursor, do_agy, do_gemini, do_oc) = (
+                claude || all,
+                claude_desktop || (all && project.is_none()),
+                codex || all,
+                cursor || all,
+                antigravity || all,
+                gemini || all,
+                opencode || all,
+            );
+            if !(do_claude || do_desktop || do_codex || do_cursor || do_agy || do_gemini || do_oc) {
+                return Err(anyhow!("specify at least one target: --claude, --claude-desktop, --codex, --cursor, --antigravity, --gemini, --opencode, or --all"));
             }
             let exe_path = exe.map(Ok).unwrap_or_else(std::env::current_exe)?;
             let home = dirs::home_dir().ok_or_else(|| anyhow!("could not determine home directory"))?;
@@ -200,6 +226,11 @@ fn main() -> Result<()> {
             if do_claude {
                 let p = project.as_ref().map_or_else(|| home.join(".claude/settings.json"), |d| d.join(".claude/settings.json"));
                 plans.push(plan_claude_settings(&p, &exe_path)?);
+            }
+            if do_desktop {
+                for p in claude_desktop_config_paths() {
+                    plans.push(plan_claude_desktop(&p, &exe_path)?);
+                }
             }
             if let Some(d) = &project && do_codex && do_oc {
                 plans.push(plan_shared_agents(&d.join("AGENTS.md"), &exe_path)?);
@@ -219,9 +250,17 @@ fn main() -> Result<()> {
                     plans.push(plan_opencode_agents(&p, &exe_path)?);
                 }
             }
-            if do_agy {
-                let p = project.as_ref().map_or_else(|| home.join(".gemini/config/GEMINI.md"), |d| d.join("GEMINI.md"));
-                plans.push(plan_antigravity_rule(&p, &exe_path)?);
+            if let Some(d) = &project && do_agy && do_gemini {
+                plans.push(plan_shared_gemini(&d.join("GEMINI.md"), &exe_path)?);
+            } else {
+                if do_agy {
+                    let p = project.as_ref().map_or_else(|| home.join(".gemini/config/GEMINI.md"), |d| d.join("GEMINI.md"));
+                    plans.push(plan_antigravity_rule(&p, &exe_path)?);
+                }
+                if do_gemini {
+                    let p = project.as_ref().map_or_else(|| home.join(".gemini/GEMINI.md"), |d| d.join("GEMINI.md"));
+                    plans.push(plan_gemini_rule(&p, &exe_path)?);
+                }
             }
             if do_cursor {
                 let root = project.clone().unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
