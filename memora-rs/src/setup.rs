@@ -103,9 +103,9 @@ fn memory_instructions(exe_path: &Path, source_name: &str) -> String {
     )
 }
 
-pub fn plan_codex_agents(agents_path: &Path, exe_path: &Path) -> Result<PlannedChange> {
-    let before = if agents_path.exists() { Some(fs::read_to_string(agents_path)?) } else { None };
-    let block = format!("{CODEX_START}\n{}\n{CODEX_END}", memory_instructions(exe_path, "codex"));
+fn plan_managed_markdown(path: &Path, exe_path: &Path, label: &'static str, source_name: &str) -> Result<PlannedChange> {
+    let before = if path.exists() { Some(fs::read_to_string(path)?) } else { None };
+    let block = format!("{CODEX_START}\n{}\n{CODEX_END}", memory_instructions(exe_path, source_name));
     let after = match &before {
         Some(existing) => {
             if let (Some(s), Some(e)) = (existing.find(CODEX_START), existing.find(CODEX_END)) && s < e {
@@ -118,7 +118,23 @@ pub fn plan_codex_agents(agents_path: &Path, exe_path: &Path) -> Result<PlannedC
         }
         None => format!("{block}\n"),
     };
-    Ok(PlannedChange { label: "Codex AGENTS.md", path: agents_path.to_path_buf(), before, after })
+    Ok(PlannedChange { label, path: path.to_path_buf(), before, after })
+}
+
+pub fn plan_codex_agents(agents_path: &Path, exe_path: &Path) -> Result<PlannedChange> {
+    plan_managed_markdown(agents_path, exe_path, "Codex AGENTS.md", "codex")
+}
+
+pub fn plan_opencode_agents(agents_path: &Path, exe_path: &Path) -> Result<PlannedChange> {
+    plan_managed_markdown(agents_path, exe_path, "OpenCode AGENTS.md", "opencode")
+}
+
+pub fn plan_shared_agents(agents_path: &Path, exe_path: &Path) -> Result<PlannedChange> {
+    plan_managed_markdown(agents_path, exe_path, "Codex / OpenCode AGENTS.md", "agent")
+}
+
+pub fn plan_antigravity_rule(gemini_path: &Path, exe_path: &Path) -> Result<PlannedChange> {
+    plan_managed_markdown(gemini_path, exe_path, "Antigravity GEMINI.md", "antigravity")
 }
 
 pub fn plan_cursor_rule(rule_path: &Path, exe_path: &Path) -> Result<PlannedChange> {
@@ -216,5 +232,19 @@ mod tests {
         apply_change(&r1).unwrap();
         assert!(fs::read_to_string(&rule).unwrap().contains("alwaysApply: true"));
         assert!(plan_cursor_rule(&rule, exe).unwrap().is_noop());
+
+        let gemini = dir.path().join("GEMINI.md");
+        fs::write(&gemini, "# Global Rules\nKeep diffs small.\n").unwrap();
+        let g1 = plan_antigravity_rule(&gemini, exe).unwrap();
+        apply_change(&g1).unwrap();
+        let gt = fs::read_to_string(&gemini).unwrap();
+        assert!(gt.contains("Keep diffs small.") && gt.contains("--source antigravity"));
+        assert!(plan_antigravity_rule(&gemini, exe).unwrap().is_noop());
+
+        let oc = dir.path().join("opencode/AGENTS.md");
+        let o1 = plan_opencode_agents(&oc, exe).unwrap();
+        apply_change(&o1).unwrap();
+        assert!(fs::read_to_string(&oc).unwrap().contains("--source opencode"));
+        assert!(plan_opencode_agents(&oc, exe).unwrap().is_noop());
     }
 }

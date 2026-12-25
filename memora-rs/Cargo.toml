@@ -2,6 +2,9 @@
 name = "memora"
 version = "0.1.0"
 edition = "2024"
+description = "Local-first persistent memory CLI for AI agents (standalone Rust V2)"
+license = "MIT"
+repository = "https://github.com/Xat01/MEMORA"
 
 [dependencies]
 anyhow = "1.0"
