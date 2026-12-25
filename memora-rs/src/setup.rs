@@ -145,6 +145,78 @@ pub fn plan_shared_gemini(gemini_path: &Path, exe_path: &Path) -> Result<Planned
     plan_managed_markdown(gemini_path, exe_path, "Antigravity / Gemini CLI GEMINI.md", "gemini")
 }
 
+pub fn opencode_global_dir(home: &Path) -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".config"))
+        .join("opencode")
+}
+
+fn has_executable(name: &str) -> bool {
+    let Some(path_var) = std::env::var_os("PATH") else { return false };
+    #[cfg(windows)]
+    let exts: Vec<String> = std::env::var("PATHEXT")
+        .unwrap_or_else(|_| ".EXE;.CMD;.BAT".into())
+        .split(';').filter(|e| !e.is_empty()).map(str::to_string).collect();
+    for dir in std::env::split_paths(&path_var) {
+        if dir.join(name).is_file() { return true; }
+        #[cfg(windows)]
+        if exts.iter().any(|ext| dir.join(format!("{name}{ext}")).is_file()) { return true; }
+    }
+    false
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct DetectedApps {
+    pub claude_code: bool,
+    pub claude_desktop: bool,
+    pub codex: bool,
+    pub antigravity: bool,
+    pub gemini_cli: bool,
+    pub opencode: bool,
+    pub cursor_workspace: bool,
+    pub cursor_global_hint: bool,
+}
+
+impl DetectedApps {
+    pub fn any_target(&self) -> bool {
+        self.claude_code || self.claude_desktop || self.codex || self.antigravity
+            || self.gemini_cli || self.opencode || self.cursor_workspace
+    }
+    pub fn names(&self) -> Vec<&'static str> {
+        [
+            (self.claude_code, "Claude Code"), (self.claude_desktop, "Claude Desktop"),
+            (self.codex, "Codex"), (self.antigravity, "Antigravity"),
+            (self.gemini_cli, "Gemini CLI"), (self.opencode, "OpenCode"),
+            (self.cursor_workspace, "Cursor"),
+        ].into_iter().filter_map(|(on, n)| on.then_some(n)).collect()
+    }
+}
+
+pub fn detect_installed_apps(
+    home: &Path, cwd: &Path, project: Option<&Path>, desktop_paths: &[PathBuf], check_path: bool,
+) -> DetectedApps {
+    let cursor_workspace = project.is_some_and(|d| d.join(".cursor").is_dir())
+        || (project.is_none() && cwd.join(".cursor").is_dir());
+    DetectedApps {
+        claude_code: home.join(".claude").is_dir() || (check_path && has_executable("claude")),
+        claude_desktop: project.is_none() && desktop_paths.iter().any(|p| p.parent().is_some_and(Path::is_dir)),
+        codex: home.join(".codex").is_dir() || (check_path && has_executable("codex")),
+        antigravity: home.join(".gemini/antigravity").is_dir() || home.join(".gemini/config").is_dir(),
+        gemini_cli: home.join(".gemini/GEMINI.md").is_file() || home.join(".gemini/settings.json").is_file()
+            || home.join(".gemini/oauth_creds.json").is_file() || (check_path && has_executable("gemini")),
+        opencode: opencode_global_dir(home).is_dir() || (check_path && has_executable("opencode")),
+        cursor_workspace,
+        cursor_global_hint: !cursor_workspace && (home.join(".cursor").is_dir() || (check_path && has_executable("cursor"))),
+    }
+}
+
+pub fn has_legacy_antigravity_mcp(home: &Path) -> bool {
+    let Ok(raw) = fs::read_to_string(home.join(".gemini/config/mcp_config.json")) else { return false };
+    serde_json::from_str::<Value>(&strip_jsonc_comments(&raw))
+        .ok().and_then(|v| v.get("mcpServers")?.get("memora").cloned()).is_some()
+}
+
 pub fn claude_desktop_config_paths() -> Vec<PathBuf> {
     let mut paths = Vec::new();
     if let Some(cfg) = dirs::config_dir() {
@@ -309,5 +381,19 @@ mod tests {
         assert_eq!(v["mcpServers"]["memora"], json!({"command": r"C:\bin\memora.exe", "args": ["mcp"]}));
         assert!(v["mcpServers"]["memora"].get("cwd").is_none() && v["mcpServers"]["other"]["command"] == "x");
         assert!(plan_claude_desktop(&cd, Path::new(r"C:\bin\memora.exe")).unwrap().is_noop());
+    }
+
+    #[test]
+    fn detect_apps_avoids_gemini_desktop_and_cursor_false_positives() {
+        let dir = tempdir().unwrap();
+        let (home, cwd) = (dir.path().join("home"), dir.path().join("cwd"));
+        fs::create_dir_all(home.join(".gemini/antigravity")).unwrap();
+        fs::create_dir_all(home.join(".gemini/config")).unwrap();
+        fs::create_dir_all(home.join(".claude")).unwrap();
+        fs::create_dir_all(home.join(".cursor")).unwrap();
+        fs::create_dir_all(&cwd).unwrap();
+        let d = detect_installed_apps(&home, &cwd, None, &[dir.path().join("missing/claude_desktop_config.json")], false);
+        assert!(d.antigravity && !d.gemini_cli && d.claude_code && !d.claude_desktop);
+        assert!(!d.cursor_workspace && d.cursor_global_hint);
     }
 }

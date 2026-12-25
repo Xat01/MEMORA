@@ -11,9 +11,10 @@ use memora::indexer::{backfill_embeddings, index_vault, remember_vault_dir, reso
 use memora::recall::{format_for_prompt, recall};
 use memora::save::save_note;
 use memora::setup::{
-    apply_change, claude_desktop_config_paths, format_diff_preview, plan_antigravity_rule,
-    plan_claude_desktop, plan_claude_settings, plan_codex_agents, plan_cursor_rule,
-    plan_gemini_rule, plan_opencode_agents, plan_shared_agents, plan_shared_gemini,
+    apply_change, claude_desktop_config_paths, detect_installed_apps, format_diff_preview,
+    has_legacy_antigravity_mcp, opencode_global_dir, plan_antigravity_rule, plan_claude_desktop,
+    plan_claude_settings, plan_codex_agents, plan_cursor_rule, plan_gemini_rule,
+    plan_opencode_agents, plan_shared_agents, plan_shared_gemini,
 };
 
 #[derive(Parser)]
@@ -104,6 +105,10 @@ enum Commands {
         #[arg(long)]
         project: Option<PathBuf>,
         #[arg(long)]
+        vault: Option<PathBuf>,
+        #[arg(long)]
+        no_embed: bool,
+        #[arg(long)]
         yes: bool,
         #[arg(long)]
         dry_run: bool,
@@ -133,34 +138,38 @@ fn try_load_embedder(base: &Path, model_dir: Option<PathBuf>, allow_download: bo
     MmapEmbedder::load_from_dir(&dir)
 }
 
+fn run_index_and_embed(
+    base: &Path, db_path: &Path, explicit_dir: Option<PathBuf>, full: bool, no_embed: bool, model_dir: Option<PathBuf>,
+) -> Result<()> {
+    let default_notes = base.join("notes");
+    let mut store = Store::open(db_path)?;
+    let (notes_dir, was_explicit) = resolve_index_dir(&store, explicit_dir, &default_notes)?;
+    let s = index_vault(&mut store, &notes_dir, Some(&default_notes.join("captured")), full)?;
+    if was_explicit { remember_vault_dir(&store, &notes_dir)?; }
+    let (mut embedded, mut embed_ms) = (0usize, 0u128);
+    if !no_embed && store.stats()?.pending_vectors > 0 {
+        let t_emb = Instant::now();
+        match try_load_embedder(base, model_dir, !offline_env_set()).and_then(|emb| backfill_embeddings(&mut store, &emb)) {
+            Ok(n) => { embedded = n; embed_ms = t_emb.elapsed().as_millis(); }
+            Err(e) => eprintln!("[warn] embedding skipped ({e}); BM25 index is ready and vectors will backfill automatically"),
+        }
+    }
+    let tot = store.stats()?;
+    println!(
+        "Indexed {} | skipped {} | deleted {} | chunks {} | embedded {} ({} ms) | errors {} ({} ms) | db: {} files, {} chunks ({} pending vecs)",
+        s.indexed, s.skipped, s.deleted, s.chunks_written, embedded, embed_ms, s.errors, s.duration_ms,
+        tot.files, tot.chunks, tot.pending_vectors
+    );
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
     let base = default_home()?;
     match cli.command {
         Commands::Index { dir, db, full, no_embed, model_dir } => {
-            let default_notes = base.join("notes");
             let db_path = db.unwrap_or_else(|| base.join("memora.db"));
-            let mut store = Store::open(&db_path)?;
-            let (notes_dir, was_explicit) = resolve_index_dir(&store, dir, &default_notes)?;
-            let s = index_vault(&mut store, &notes_dir, Some(&default_notes.join("captured")), full)?;
-            if was_explicit {
-                remember_vault_dir(&store, &notes_dir)?;
-            }
-
-            let (mut embedded, mut embed_ms) = (0usize, 0u128);
-            if !no_embed && store.stats()?.pending_vectors > 0 {
-                let t_emb = Instant::now();
-                match try_load_embedder(&base, model_dir, !offline_env_set()).and_then(|emb| backfill_embeddings(&mut store, &emb)) {
-                    Ok(n) => { embedded = n; embed_ms = t_emb.elapsed().as_millis(); }
-                    Err(e) => eprintln!("[warn] embedding skipped ({e}); BM25 index is ready and vectors will backfill automatically"),
-                }
-            }
-            let tot = store.stats()?;
-            println!(
-                "Indexed {} | skipped {} | deleted {} | chunks {} | embedded {} ({} ms) | errors {} ({} ms) | db: {} files, {} chunks ({} pending vecs)",
-                s.indexed, s.skipped, s.deleted, s.chunks_written, embedded, embed_ms, s.errors, s.duration_ms,
-                tot.files, tot.chunks, tot.pending_vectors
-            );
+            run_index_and_embed(&base, &db_path, dir, full, no_embed, model_dir)?;
         }
         Commands::Save { content, title, tags, source, dir, db, no_embed, model_dir } => {
             let notes_dir = match dir {
@@ -207,30 +216,32 @@ fn main() -> Result<()> {
             let notes_dir = dir.unwrap_or_else(|| base.join("notes"));
             memora::mcp::run_stdio(&base, &db_path, &notes_dir, model_dir.as_deref())?;
         }
-        Commands::Setup { claude, claude_desktop, codex, cursor, antigravity, gemini, opencode, all, project, yes, dry_run, exe } => {
-            let (do_claude, do_desktop, do_codex, do_cursor, do_agy, do_gemini, do_oc) = (
-                claude || all,
-                claude_desktop || (all && project.is_none()),
-                codex || all,
-                cursor || all,
-                antigravity || all,
-                gemini || all,
-                opencode || all,
-            );
-            if !(do_claude || do_desktop || do_codex || do_cursor || do_agy || do_gemini || do_oc) {
-                return Err(anyhow!("specify at least one target: --claude, --claude-desktop, --codex, --cursor, --antigravity, --gemini, --opencode, or --all"));
-            }
+        Commands::Setup { claude, claude_desktop, codex, cursor, antigravity, gemini, opencode, all, project, vault, no_embed, yes, dry_run, exe } => {
             let exe_path = exe.map(Ok).unwrap_or_else(std::env::current_exe)?;
             let home = dirs::home_dir().ok_or_else(|| anyhow!("could not determine home directory"))?;
+            let cwd = std::env::current_dir().unwrap_or_default();
+            let desktop_paths = claude_desktop_config_paths();
+            let explicit_any = claude || claude_desktop || codex || cursor || antigravity || gemini || opencode || all;
+            let (do_claude, do_desktop, do_codex, do_cursor, do_agy, do_gemini, do_oc) = if explicit_any {
+                (claude || all, claude_desktop || (all && project.is_none()), codex || all, cursor || all, antigravity || all, gemini || all, opencode || all)
+            } else {
+                let d = detect_installed_apps(&home, &cwd, project.as_deref(), &desktop_paths, true);
+                if d.cursor_global_hint {
+                    println!("Note: Cursor detected globally — run 'memora setup --cursor --project <repo>' per workspace.");
+                }
+                if !d.any_target() {
+                    return Err(anyhow!("no supported AI apps detected; pass --claude, --claude-desktop, --codex, --cursor, --antigravity, --gemini, --opencode, or --all"));
+                }
+                println!("Auto-detected: {}", d.names().join(", "));
+                (d.claude_code, d.claude_desktop, d.codex, d.cursor_workspace, d.antigravity, d.gemini_cli, d.opencode)
+            };
             let mut plans = Vec::new();
             if do_claude {
                 let p = project.as_ref().map_or_else(|| home.join(".claude/settings.json"), |d| d.join(".claude/settings.json"));
                 plans.push(plan_claude_settings(&p, &exe_path)?);
             }
             if do_desktop {
-                for p in claude_desktop_config_paths() {
-                    plans.push(plan_claude_desktop(&p, &exe_path)?);
-                }
+                for p in &desktop_paths { plans.push(plan_claude_desktop(p, &exe_path)?); }
             }
             if let Some(d) = &project && do_codex && do_oc {
                 plans.push(plan_shared_agents(&d.join("AGENTS.md"), &exe_path)?);
@@ -240,13 +251,7 @@ fn main() -> Result<()> {
                     plans.push(plan_codex_agents(&p, &exe_path)?);
                 }
                 if do_oc {
-                    let p = match &project {
-                        Some(d) => d.join("AGENTS.md"),
-                        None => std::env::var_os("XDG_CONFIG_HOME")
-                            .map(PathBuf::from)
-                            .unwrap_or_else(|| home.join(".config"))
-                            .join("opencode/AGENTS.md"),
-                    };
+                    let p = project.as_ref().map_or_else(|| opencode_global_dir(&home).join("AGENTS.md"), |d| d.join("AGENTS.md"));
                     plans.push(plan_opencode_agents(&p, &exe_path)?);
                 }
             }
@@ -263,16 +268,23 @@ fn main() -> Result<()> {
                 }
             }
             if do_cursor {
-                let root = project.clone().unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+                let root = project.clone().unwrap_or(cwd);
                 plans.push(plan_cursor_rule(&root.join(".cursor/rules/memora.mdc"), &exe_path)?);
             }
             let pending: Vec<_> = plans.iter().filter(|p| !p.is_noop()).collect();
-            if pending.is_empty() {
+            let db_path = base.join("memora.db");
+            let needs_index = vault.is_some() || !db_path.exists();
+            if pending.is_empty() && !needs_index {
                 println!("Up to date — no changes needed.");
                 return Ok(());
             }
-            for p in &pending {
-                println!("{}", format_diff_preview(p));
+            for p in &pending { println!("{}", format_diff_preview(p)); }
+            if needs_index {
+                let src = vault.as_ref().cloned().unwrap_or_else(|| base.join("notes"));
+                println!("=== Local Index ===\n+ DB:    {}\n+ Notes: {}\n", db_path.display(), src.display());
+            }
+            if do_agy && has_legacy_antigravity_mcp(&home) {
+                println!("Note: legacy 'memora' MCP entry found in ~/.gemini/config/mcp_config.json (disable it to avoid duplicate V1 tools).");
             }
             if dry_run {
                 println!("Dry run — no files written.");
@@ -294,11 +306,8 @@ fn main() -> Result<()> {
                     None => println!("Created {}", p.path.display()),
                 }
             }
-            if !base.join("memora.db").exists() {
-                println!(
-                    "Next step: run \"{}\" index --dir \"<your-notes-folder>\" (or drop .md notes in ~/.memora/notes and run \"{}\" index)",
-                    exe_path.display(), exe_path.display()
-                );
+            if needs_index {
+                run_index_and_embed(&base, &db_path, vault, false, no_embed, None)?;
             }
         }
     }
