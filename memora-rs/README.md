@@ -2,48 +2,47 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-emerald.svg)](LICENSE)
 
-> **Zero-daemon, zero-venv, zero-MCP persistent memory for AI coding agents.**
+> **Zero-daemon, zero-venv persistent memory for AI apps — zero-bloat hooks + built-in 3-tool MCP.**
 
-`memora-rs` compiles to one standalone **`~6.45 MB`** executable (`memora` / `memora.exe`) with bundled SQLite FTS5 and zero-copy `mmap` local embeddings (`minishlab/potion-base-8M`). No Python virtualenv, no Docker, no Ollama server, no ChromaDB, and no mandatory Obsidian setup.
+`memora-rs` compiles to one standalone **`~6.5 MB`** executable (`memora` / `memora.exe`) with bundled SQLite FTS5, zero-copy `mmap` local embeddings (`minishlab/potion-base-8M`), and a tiny built-in stdio MCP server (`memora mcp`) for Claude Desktop. No Python virtualenv, no Docker, no Ollama server, no ChromaDB, and no mandatory Obsidian setup.
 
 ---
 
-## New-User Setup Guide (3 Steps — Zero Manual CLI Afterward)
+## New-User Setup Guide (2 Steps — Zero Manual CLI Afterward)
 
-### 1. Build (or Grab) the Binary
-```bash
-cd memora-rs
-cargo build --release
-# Output: target/release/memora.exe (Windows) or target/release/memora (macOS/Linux)
-```
+### 1. Download (or Build) the Binary
+- **Prebuilt (recommended, no Rust needed):** grab the latest archive for Windows x64, macOS (`arm64` / `x64`), or Linux x64 from **[GitHub Releases](https://github.com/Xat01/MEMORA/releases/latest)**.
+- **From source (requires Rust 1.88+):**
+  ```bash
+  git clone https://github.com/Xat01/MEMORA.git && cd MEMORA/memora-rs
+  cargo build --release
+  ```
 
-### 2. Index Your Notes Once
+### 2. Run One Command: `memora setup`
 ```powershell
-# Default folder (~/.memora/notes — auto-created):
-memora.exe index
+# Preview exact diffs & target DB (writes nothing):
+memora.exe setup --dry-run
 
-# Or point directly at an existing Obsidian vault / Markdown folder:
-memora.exe index --dir "C:\path\to\your\notes"
-```
-- On the first run, `memora` auto-downloads `minishlab/potion-base-8M` (~30 MB) **once** into `~/.memora/models/` (or reuses an existing Hugging Face cache). Everything runs **100% offline** after that.
-- If you are offline without a cached model (or pass `--no-embed`), keyword search (FTS5 BM25) works immediately and vectors backfill automatically on the next run.
+# Auto-detects installed apps, shows diff, creates .bak backups, asks [y/N],
+# initializes ~/.memora/memora.db, and caches potion-base-8M once (offline after):
+memora.exe setup
 
-### 3. Wire Your AI App(s) Once
-```powershell
-# Preview every change first (writes nothing):
-memora.exe setup --all --dry-run
-
-# Pick only the apps you use (prompts [y/N] and creates timestamped .bak backups):
-memora.exe setup --claude --codex --antigravity --opencode --cursor
+# Optional: index an existing Obsidian vault / Markdown folder at the same time
+# (remembered for future hooks & protects captured/* notes automatically):
+memora.exe setup --vault "C:\path\to\your\notes"
 ```
 
 | Flag | Global Path (default) | Project Path (`--project <dir>`) | Mechanism |
 | --- | --- | --- | --- |
 | `--claude` | `~/.claude/settings.json` | `<dir>/.claude/settings.json` | `SessionStart` (`index`) + `UserPromptSubmit` (`recall --from-hook --budget 400`) |
+| `--claude-desktop` | `claude_desktop_config.json` *(std + Win MSIX)* | *(global only — skipped with `--all --project`)* | Built-in 3-tool stdio `memora mcp` (`recall`, `save`, `index`) |
 | `--codex` | `~/.codex/AGENTS.md` | `<dir>/AGENTS.md` | Managed `<!-- MEMORA:START/END -->` block |
-| `--opencode` | `~/.config/opencode/AGENTS.md` | `<dir>/AGENTS.md` | Managed `<!-- MEMORA:START/END -->` block (deduped with `--codex`) |
+| `--opencode` | `~/.config/opencode/AGENTS.md` | `<dir>/AGENTS.md` | Managed `<!-- MEMORA:START/END -->` block *(deduped with `--codex`)* |
 | `--antigravity` | `~/.gemini/config/GEMINI.md` | `<dir>/GEMINI.md` | Managed `<!-- MEMORA:START/END -->` block |
-| `--cursor` | `<cwd>/.cursor/rules/memora.mdc` | `<dir>/.cursor/rules/memora.mdc` | `alwaysApply: true` rule |
+| `--gemini` | `~/.gemini/GEMINI.md` | `<dir>/GEMINI.md` | Managed `<!-- MEMORA:START/END -->` block *(deduped with `--antigravity`)* |
+| `--cursor` | `<cwd>/.cursor/rules/memora.mdc` *(if `.cursor/` exists)* | `<dir>/.cursor/rules/memora.mdc` | `alwaysApply: true` rule |
+
+> **Upgrading from Python V1?** `memora setup` automatically replaces legacy `memora-server.exe` / `uv run memora mcp` in `claude_desktop_config.json` (leaving a timestamped `.bak` backup) and alerts Antigravity users if a legacy `mcpServers.memora` entry exists in `~/.gemini/config/mcp_config.json`.
 
 After setup, your AI apps invoke `memora` automatically using the exact absolute binary path — no manual CLI commands needed during chats.
 
@@ -56,7 +55,7 @@ After setup, your AI apps invoke `memora` automatically using the exact absolute
 | **Install & Runtime** | Single `6.45 MB` binary (zero deps) | Python + `uv`/venv + 68 packages |
 | **Embeddings** | Built-in `mmap` `potion-base-8M` (zero daemon) | External `ollama serve` or OpenAI API |
 | **Storage** | 1 file: `~/.memora/memora.db` (`3.17 MB`*) | 2 stores: SQLite + ChromaDB (`23.8 MB`*) |
-| **Agent Interface** | Hooks / rules (zero MCP schema bloat) | 12 MCP tools (~2,000+ schema tokens/turn) |
+| **Agent Interface** | Hooks + rules + built-in 3-tool MCP (`~250 tokens`) | 12 MCP tools (`~2,000+` schema tokens/turn) |
 | **Cold Hybrid Recall** | **`108 ms`** (`32 ms` `--fast` BM25)* | `~3,100 ms` (`349 ms` BM25-only)* |
 | **Extras** | Core `index`, `save`, `recall`, `setup` | Graph UI, contradictions, lenses, diff, resurfacing |
 
@@ -64,7 +63,7 @@ After setup, your AI apps invoke `memora` automatically using the exact absolute
 
 ### Setup Comparison Screenshots
 
-**Rust V2 (Single Binary · Zero-MCP · Zero Ollama)**
+**Rust V2 (Single Binary · Hooks + 3-Tool MCP · Zero Ollama)**
 ![Rust V2 Setup](../docs/images/setup-rust-v2.png)
 
 **Python V1 (Virtualenv · Ollama · MCP Server)**
@@ -79,7 +78,8 @@ After setup, your AI apps invoke `memora` automatically using the exact absolute
 | `memora index [--dir <path>] [--full] [--no-embed]` | Incremental SHA-256 index + pending vector backfill |
 | `memora save "<text>" [--title <t>] [--tags a,b] [--source <s>]` | Write plain `.md` note under `captured/` and index immediately |
 | `memora recall "<query>" [--budget 400] [--k 5] [--fast\|--hybrid]` | Token-budgeted recall for prompt injection (`--from-hook` reads Claude stdin JSON) |
-| `memora setup [--claude] [--codex] [--cursor] [--antigravity] [--opencode] [--all]` | Safe setup with diff preview, `.bak` backups, and `[y/N]` confirmation |
+| `memora mcp [--db <path>] [--dir <path>]` | Run built-in 3-tool stdio MCP server (`recall`, `save`, `index`) |
+| `memora setup [--vault <dir>] [--claude] [--claude-desktop] [--codex] [--cursor] [--antigravity] [--gemini] [--opencode] [--all]` | Auto-detect apps (when no flag given), preview diff, `.bak` backups & `[y/N]` |
 
 ---
 

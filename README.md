@@ -7,7 +7,7 @@
 [![Zero Ollama](https://img.shields.io/badge/Embeddings-Zero%20Ollama%20%2F%20mmap-22c55e?style=flat-square)](#benchmarks)
 [![License: MIT](https://img.shields.io/badge/License-MIT-e2e8f0?style=flat-square)](LICENSE)
 
-**Your AI forgets everything the moment you close a chat. MEMORA fixes that in one binary — no cloud, no Ollama, no Python venv, no 2,500-token MCP bloat.**
+**Your AI forgets everything the moment you close a chat. MEMORA fixes that in one binary — no cloud, no Ollama, no Python venv. Zero-bloat hooks + optional built-in 3-tool MCP.**
 
 [Quickstart](#-60-second-setup) · [Why MEMORA](#-why-memora) · [Benchmarks](#-real-benchmarks) · [Supported Apps](#-works-automatically-in-5-ai-apps) · [V2 vs V1](#-rust-v2-vs-python-v1) · [Architecture](#-under-the-hood) · [Python V1](#-python-v1-full-mcp-suite)
 
@@ -23,43 +23,52 @@ MEMORA V2 (`memora-rs/`) takes the opposite path:
 - **One portable `6.45 MB` binary** — SQLite FTS5 is bundled directly inside `memora.exe` / `memora`. No Python, no Node, no Docker.
 - **Zero-daemon semantic search** — Distilled `minishlab/potion-base-8M` embeddings run straight from a zero-copy `mmap` file. Auto-caches once (~30 MB), runs **100% offline forever after**.
 - **Plain Markdown stays yours** — Notes live as readable `.md` files in `~/.memora/notes/` (or your existing Obsidian vault). Never locked in, never uploaded.
-- **Zero-MCP token bloat** — Hooks inject only the top **~400 relevant tokens** in `~100 ms` — instead of shipping thousands of unused schema tokens every prompt.
+- **Zero-bloat hooks + built-in 3-tool MCP** — Hooks inject only the top **~400 relevant tokens** in `~100 ms`; GUI apps like Claude Desktop get a tiny built-in `memora mcp` server (`recall`, `save`, `index` — ~250 schema tokens vs. V1's 2,500+).
 
 ---
 
 ## 🚀 60-Second Setup
 
-Zero manual CLI commands required after these 3 steps:
+**Option A — Prebuilt binary (no Rust required):** grab the latest `memora` / `memora.exe` for Windows, macOS (`arm64` / `x64`), or Linux from **[GitHub Releases](https://github.com/Xat01/MEMORA/releases/latest)**.
 
-```powershell
-# 1. Build one standalone binary (Windows / macOS / Linux)
-cd memora-rs
+**Option B — Build from source (requires Rust 1.88+):**
+```bash
+git clone https://github.com/Xat01/MEMORA.git && cd MEMORA/memora-rs
 cargo build --release
-
-# 2. Index your notes once (auto-caches potion-base-8M in ~/.memora/models/)
-.\target\release\memora.exe index --dir "C:\path\to\your\notes"
-#    Or omit --dir to use the auto-created ~/.memora/notes folder.
-
-# 3. Preview & wire every AI coding app you use (diff + .bak backups + [y/N])
-.\target\release\memora.exe setup --claude --codex --antigravity --opencode --cursor --dry-run
-.\target\release\memora.exe setup --claude --codex --antigravity --opencode --cursor
 ```
 
-> Full guide & flags: **[memora-rs/README.md](memora-rs/README.md)** · First time offline? Pass `--no-embed` — BM25 keyword search works immediately and vectors backfill automatically on your next run.
+Then run **one command** — zero manual CLI afterward:
+```powershell
+# Preview every change first (writes nothing):
+.\memora.exe setup --dry-run
+
+# Auto-detects installed AI apps, previews diffs, creates .bak backups, asks [y/N],
+# initializes ~/.memora/memora.db, and caches potion-base-8M once (offline after):
+.\memora.exe setup
+
+# Optional: point directly at an existing Obsidian vault / Markdown folder
+# (remembered automatically for future hooks & protects captured/* notes):
+.\memora.exe setup --vault "C:\path\to\your\notes"
+```
+
+> Full guide & flags: **[memora-rs/README.md](memora-rs/README.md)** · Offline without a cached model? Add `--no-embed` — BM25 keyword search works immediately and vectors backfill on your next online run.
+> **Upgrading from Python V1?** `memora setup` automatically replaces legacy `memora-server.exe` / `uv run memora mcp` in `claude_desktop_config.json` (with a `.bak` backup) and alerts Antigravity users if a legacy `mcpServers.memora` entry remains in `~/.gemini/config/mcp_config.json`.
 
 ---
 
-## 🔌 Works Automatically in 5 AI Apps
+## 🔌 Works Automatically in 7 AI Apps
 
 | Flag | Global Config (default) | Project Config (`--project <dir>`) | How It Fires |
 | --- | --- | --- | --- |
 | `--claude` | `~/.claude/settings.json` | `<dir>/.claude/settings.json` | `SessionStart` (`index`) + `UserPromptSubmit` (`recall --from-hook --budget 400`) |
+| `--claude-desktop` | `claude_desktop_config.json` *(std + Win MSIX)* | *(global only — skipped with `--all --project`)* | Built-in 3-tool stdio `memora mcp` (`recall`, `save`, `index`) |
 | `--codex` | `~/.codex/AGENTS.md` | `<dir>/AGENTS.md` | Managed `<!-- MEMORA:START/END -->` block |
 | `--opencode` | `~/.config/opencode/AGENTS.md` | `<dir>/AGENTS.md` | Managed `<!-- MEMORA:START/END -->` block *(deduped with `--codex`)* |
 | `--antigravity` | `~/.gemini/config/GEMINI.md` | `<dir>/GEMINI.md` | Managed `<!-- MEMORA:START/END -->` block |
-| `--cursor` | `<cwd>/.cursor/rules/memora.mdc` | `<dir>/.cursor/rules/memora.mdc` | `alwaysApply: true` rule |
+| `--gemini` | `~/.gemini/GEMINI.md` | `<dir>/GEMINI.md` | Managed `<!-- MEMORA:START/END -->` block *(deduped with `--antigravity`)* |
+| `--cursor` | `<cwd>/.cursor/rules/memora.mdc` *(only if `.cursor/` exists)* | `<dir>/.cursor/rules/memora.mdc` | `alwaysApply: true` rule |
 
-Every `setup` edit is **transparent and safe**: prints the exact diff, strips JSONC comments safely (preserving URLs & escapes), creates a timestamped `.bak` backup before modifying existing files, prompts `[y/N]`, and writes the **absolute binary path** so GUI apps never hit `ENOENT`.
+Every `setup` edit is **transparent and safe**: prints a surgical diff (`preserve_order`), strips JSONC comments safely (preserving URLs & escapes), creates a timestamped `.bak` backup before modifying existing files, prompts `[y/N]`, and writes the **absolute binary path** so GUI apps never hit `ENOENT`.
 
 ---
 
@@ -81,7 +90,7 @@ Measured on a real **107-note / 1,251-chunk** Obsidian vault on Windows (cold su
 
 Pick **Rust V2** for fast daily agent memory across coding tools. Keep **Python V1** if you want the full MCP server, semantic browser graph, contradiction scanner, lenses, or knowledge diff.
 
-**Rust V2 — Single Binary · Zero-MCP · Zero Ollama:**
+**Rust V2 — Single Binary · Hooks + 3-Tool MCP · Zero Ollama:**
 ![MEMORA Rust V2 Setup](docs/images/setup-rust-v2.png)
 
 **Python V1 — Virtualenv · Ollama · 12 MCP Tools:**
