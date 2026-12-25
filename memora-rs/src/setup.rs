@@ -1,0 +1,220 @@
+use anyhow::{Context, Result, anyhow};
+use serde_json::{Map, Value, json};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::db::now_ms;
+
+const CODEX_START: &str = "<!-- MEMORA:START -->";
+const CODEX_END: &str = "<!-- MEMORA:END -->";
+
+#[derive(Debug, Clone)]
+pub struct PlannedChange {
+    pub label: &'static str,
+    pub path: PathBuf,
+    pub before: Option<String>,
+    pub after: String,
+}
+
+impl PlannedChange {
+    pub fn is_noop(&self) -> bool {
+        self.before.as_deref() == Some(self.after.as_str())
+    }
+}
+
+pub fn strip_jsonc_comments(src: &str) -> String {
+    let bytes = src.as_bytes();
+    let (mut out, mut i, mut in_str, mut escaped) = (String::with_capacity(src.len()), 0usize, false, false);
+    while i < bytes.len() {
+        let ch = src[i..].chars().next().unwrap();
+        if in_str {
+            out.push(ch);
+            if escaped { escaped = false; }
+            else if ch == '\\' { escaped = true; }
+            else if ch == '"' { in_str = false; }
+            i += ch.len_utf8();
+        } else if ch == '"' {
+            in_str = true;
+            out.push(ch);
+            i += 1;
+        } else if src[i..].starts_with("//") {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' { i += 1; }
+        } else if src[i..].starts_with("/*") {
+            i += 2;
+            while i < bytes.len() && !src[i..].starts_with("*/") { i += 1; }
+            if i < bytes.len() { i += 2; }
+        } else {
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+fn quote_exe(exe: &Path) -> String {
+    format!("\"{}\"", exe.to_string_lossy().replace('"', "\\\""))
+}
+
+fn upsert_claude_hook(hooks: &mut Map<String, Value>, event: &str, cmd: &str, marker: &str) {
+    let arr = hooks.entry(event.to_string()).or_insert_with(|| json!([]));
+    if !arr.is_array() { *arr = json!([]); }
+    let list = arr.as_array_mut().unwrap();
+    for entry in list.iter_mut() {
+        if let Some(inner) = entry.get_mut("hooks").and_then(Value::as_array_mut) {
+            for h in inner.iter_mut() {
+                let matches = h.get("command").and_then(Value::as_str).is_some_and(|c| c.contains("memora") && c.contains(marker));
+                if matches {
+                    h["command"] = Value::String(cmd.to_string());
+                    return;
+                }
+            }
+        }
+    }
+    list.push(json!({ "hooks": [{ "type": "command", "command": cmd }] }));
+}
+
+pub fn plan_claude_settings(settings_path: &Path, exe_path: &Path) -> Result<PlannedChange> {
+    let before = if settings_path.exists() { Some(fs::read_to_string(settings_path)?) } else { None };
+    let mut root: Value = match &before {
+        Some(raw) if !raw.trim().is_empty() => serde_json::from_str(&strip_jsonc_comments(raw))
+            .with_context(|| format!("invalid JSON/JSONC in {}", settings_path.display()))?,
+        _ => json!({}),
+    };
+    let obj = root.as_object_mut().ok_or_else(|| anyhow!("{} root must be a JSON object", settings_path.display()))?;
+    let hooks = obj.entry("hooks").or_insert_with(|| json!({}));
+    if !hooks.is_object() { *hooks = json!({}); }
+    let hooks_map = hooks.as_object_mut().unwrap();
+    let exe_q = quote_exe(exe_path);
+    upsert_claude_hook(hooks_map, "SessionStart", &format!("{exe_q} index"), " index");
+    upsert_claude_hook(hooks_map, "UserPromptSubmit", &format!("{exe_q} recall --from-hook --budget 400"), "recall --from-hook");
+    let after = format!("{}\n", serde_json::to_string_pretty(&root)?);
+    Ok(PlannedChange { label: "Claude Code hooks", path: settings_path.to_path_buf(), before, after })
+}
+
+fn memory_instructions(exe_path: &Path, source_name: &str) -> String {
+    let exe_q = quote_exe(exe_path);
+    format!(
+        "## Persistent Memory (MEMORA)\n\
+         - Recall relevant context before starting non-trivial tasks:\n\
+           `{exe_q} recall \"<topic>\" --budget 400`\n\
+         - Save durable decisions, fixes, and preferences:\n\
+           `{exe_q} save \"<concise summary>\" --title \"<short title>\" --source {source_name}`"
+    )
+}
+
+pub fn plan_codex_agents(agents_path: &Path, exe_path: &Path) -> Result<PlannedChange> {
+    let before = if agents_path.exists() { Some(fs::read_to_string(agents_path)?) } else { None };
+    let block = format!("{CODEX_START}\n{}\n{CODEX_END}", memory_instructions(exe_path, "codex"));
+    let after = match &before {
+        Some(existing) => {
+            if let (Some(s), Some(e)) = (existing.find(CODEX_START), existing.find(CODEX_END)) && s < e {
+                format!("{}{block}{}", &existing[..s], &existing[e + CODEX_END.len()..])
+            } else if existing.trim().is_empty() {
+                format!("{block}\n")
+            } else {
+                format!("{}\n\n{block}\n", existing.trim_end())
+            }
+        }
+        None => format!("{block}\n"),
+    };
+    Ok(PlannedChange { label: "Codex AGENTS.md", path: agents_path.to_path_buf(), before, after })
+}
+
+pub fn plan_cursor_rule(rule_path: &Path, exe_path: &Path) -> Result<PlannedChange> {
+    let before = if rule_path.exists() { Some(fs::read_to_string(rule_path)?) } else { None };
+    let after = format!(
+        "---\ndescription: Persistent local memory via MEMORA\nalwaysApply: true\n---\n\n{}\n",
+        memory_instructions(exe_path, "cursor")
+    );
+    Ok(PlannedChange { label: "Cursor rule", path: rule_path.to_path_buf(), before, after })
+}
+
+pub fn format_diff_preview(change: &PlannedChange) -> String {
+    let action = if change.before.is_none() { "create" } else { "update" };
+    let mut out = format!("=== {} ({action}): {} ===\n", change.label, change.path.display());
+    if let Some(old) = &change.before {
+        let new_lines: Vec<&str> = change.after.lines().collect();
+        for line in old.lines().filter(|l| !new_lines.contains(l)).take(20) {
+            out.push_str(&format!("- {line}\n"));
+        }
+        let old_lines: Vec<&str> = old.lines().collect();
+        for line in new_lines.into_iter().filter(|l| !old_lines.contains(l)).take(30) {
+            out.push_str(&format!("+ {line}\n"));
+        }
+    } else {
+        for line in change.after.lines().take(30) {
+            out.push_str(&format!("+ {line}\n"));
+        }
+    }
+    out
+}
+
+pub fn apply_change(change: &PlannedChange) -> Result<Option<PathBuf>> {
+    if change.is_noop() {
+        return Ok(None);
+    }
+    if let Some(parent) = change.path.parent() && !parent.as_os_str().is_empty() {
+        fs::create_dir_all(parent)?;
+    }
+    let backup = if change.path.exists() {
+        let name = change.path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+        let bak = change.path.with_file_name(format!("{name}.{}.bak", now_ms()));
+        fs::copy(&change.path, &bak)?;
+        Some(bak)
+    } else {
+        None
+    };
+    fs::write(&change.path, change.after.as_bytes())?;
+    Ok(backup)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn jsonc_stripper_preserves_urls_and_escapes() {
+        let raw = "{\n  // line comment\n  \"url\": \"https://x.io/*not*/\", /* block */\n  \"q\": \"a\\\"b\"\n}";
+        let v: Value = serde_json::from_str(&strip_jsonc_comments(raw)).unwrap();
+        assert_eq!(v["url"], "https://x.io/*not*/");
+        assert_eq!(v["q"], "a\"b");
+    }
+
+    #[test]
+    fn claude_setup_merges_backs_up_and_is_idempotent() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        fs::write(&path, "// keep me\n{\"theme\":\"dark\",\"hooks\":{\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"echo hi\"}]}]}}").unwrap();
+        let exe = Path::new(r"C:\bin\memora.exe");
+        let c1 = plan_claude_settings(&path, exe).unwrap();
+        assert!(!c1.is_noop());
+        let bak = apply_change(&c1).unwrap().unwrap();
+        assert!(bak.exists());
+        let v: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(v["theme"], "dark");
+        assert_eq!(v["hooks"]["Stop"][0]["hooks"][0]["command"], "echo hi");
+        assert_eq!(v["hooks"]["UserPromptSubmit"].as_array().unwrap().len(), 1);
+        assert!(plan_claude_settings(&path, exe).unwrap().is_noop());
+    }
+
+    #[test]
+    fn codex_and_cursor_are_preserved_and_idempotent() {
+        let dir = tempdir().unwrap();
+        let agents = dir.path().join("AGENTS.md");
+        fs::write(&agents, "# My Repo\nAlways run tests.\n").unwrap();
+        let exe = Path::new("/usr/local/bin/memora");
+        let c1 = plan_codex_agents(&agents, exe).unwrap();
+        apply_change(&c1).unwrap();
+        let text = fs::read_to_string(&agents).unwrap();
+        assert!(text.contains("Always run tests.") && text.contains(CODEX_START) && text.contains("--source codex"));
+        assert!(plan_codex_agents(&agents, exe).unwrap().is_noop());
+
+        let rule = dir.path().join(".cursor/rules/memora.mdc");
+        let r1 = plan_cursor_rule(&rule, exe).unwrap();
+        apply_change(&r1).unwrap();
+        assert!(fs::read_to_string(&rule).unwrap().contains("alwaysApply: true"));
+        assert!(plan_cursor_rule(&rule, exe).unwrap().is_noop());
+    }
+}
