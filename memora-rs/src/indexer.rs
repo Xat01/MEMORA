@@ -7,6 +7,7 @@ use walkdir::{DirEntry, WalkDir};
 
 use crate::chunker::{DEFAULT_MAX_CHARS, chunk_markdown, sha256_hex};
 use crate::db::{FileMeta, Store, now_ms};
+use crate::embedder::{DEFAULT_MODEL_ID, MmapEmbedder, format_chunk_for_embedding};
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct IndexStats {
@@ -62,6 +63,27 @@ pub fn index_directory(store: &mut Store, root: &Path, full: bool) -> Result<Ind
     Ok(stats)
 }
 
+pub fn backfill_embeddings(store: &mut Store, embedder: &MmapEmbedder) -> Result<usize> {
+    let mut total = 0usize;
+    loop {
+        let batch = store.pending_chunks(256)?;
+        if batch.is_empty() {
+            break;
+        }
+        let items: Vec<(String, Vec<u8>)> = batch
+            .into_iter()
+            .map(|c| {
+                let text = format_chunk_for_embedding(&c.file_path, &c.heading_path, &c.content);
+                (c.id, embedder.encode_bytes(&text))
+            })
+            .collect();
+        total += store.save_vectors(&items)?;
+    }
+    store.set_meta("embedding_model", DEFAULT_MODEL_ID)?;
+    store.set_meta("embedding_dims", &embedder.dim().to_string())?;
+    Ok(total)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -86,5 +108,13 @@ mod tests {
         assert_eq!((s3.indexed, s3.skipped, s3.deleted), (1, 0, 1));
         let s4 = index_directory(&mut store, &vault, true).unwrap();
         assert_eq!((s4.indexed, s4.skipped, s4.deleted), (1, 0, 0));
+
+        let mdir = dir.path().join("model");
+        fs::create_dir_all(&mdir).unwrap();
+        crate::embedder::tests::write_tiny_model(&mdir);
+        let emb = MmapEmbedder::load_from_dir(&mdir).unwrap();
+        assert_eq!(backfill_embeddings(&mut store, &emb).unwrap(), 1);
+        assert_eq!(store.stats().unwrap().pending_vectors, 0);
+        assert_eq!(store.get_meta("embedding_model").unwrap().as_deref(), Some(DEFAULT_MODEL_ID));
     }
 }
