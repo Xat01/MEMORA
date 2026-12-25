@@ -1,8 +1,25 @@
 # MEMORA
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-emerald.svg)](LICENSE)
+
 > **Local-First Persistent Memory Infrastructure for AI Agents**
 
-MEMORA is an open-source, model-independent memory infrastructure that enables AI agents to maintain persistent, searchable knowledge across sessions using Retrieval-Augmented Generation (RAG) with Obsidian Markdown as the single source of truth.
+MEMORA is an open-source, model-independent memory infrastructure that enables AI agents to maintain persistent, searchable knowledge across sessions using Retrieval-Augmented Generation (RAG) with plain Markdown notes as the single source of truth.
+
+## ⚡ Two Editions: Rust V2 vs. Python V1
+
+| Edition | Best For | Runtime | Storage | Cold Hybrid Recall |
+| --- | --- | --- | --- | --- |
+| **[Rust V2 (`memora-rs/`)](memora-rs/README.md)** *(Recommended)* | Fast daily memory in Claude Code, Codex, Antigravity, OpenCode & Cursor | Single `6.45 MB` binary (no venv, no Ollama) | 1 file: `memora.db` (`3.17 MB`) | **`108 ms`** (`32 ms` `--fast`) |
+| **Python V1** *(Below)* | Full MCP suite, Obsidian graph UI, contradictions, lenses & knowledge diff | Python + venv + Ollama / OpenAI API | SQLite + ChromaDB (`23.8 MB`) | `~3,100 ms` |
+
+**Rust V2 Setup — Zero-MCP Single Binary:**
+![MEMORA Rust V2 Setup](docs/images/setup-rust-v2.png)
+
+**Python V1 Setup — Full MCP Server:**
+![MEMORA Python V1 Setup](docs/images/setup-python-v1.png)
+
+> New to MEMORA? Start with the **[3-step Rust V2 Setup Guide](memora-rs/README.md#new-user-setup-guide-3-steps--zero-manual-cli-afterward)**. Continue below for Python V1 docs.
 
 ---
 

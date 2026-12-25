@@ -10,7 +10,10 @@ use memora::embedder::{MmapEmbedder, offline_env_set, resolve_or_download_model}
 use memora::indexer::{backfill_embeddings, index_directory};
 use memora::recall::{format_for_prompt, recall};
 use memora::save::save_note;
-use memora::setup::{apply_change, format_diff_preview, plan_claude_settings, plan_codex_agents, plan_cursor_rule};
+use memora::setup::{
+    apply_change, format_diff_preview, plan_antigravity_rule, plan_claude_settings,
+    plan_codex_agents, plan_cursor_rule, plan_opencode_agents, plan_shared_agents,
+};
 
 #[derive(Parser)]
 #[command(name = "memora", version, about = "Local-first persistent memory for AI agents")]
@@ -70,7 +73,7 @@ enum Commands {
         #[arg(long)]
         model_dir: Option<PathBuf>,
     },
-    /// Wire MEMORA into Claude Code, Codex, and/or Cursor with diff preview + backups
+    /// Wire MEMORA into Claude Code, Codex, Cursor, Antigravity, and/or OpenCode
     Setup {
         #[arg(long)]
         claude: bool,
@@ -78,6 +81,10 @@ enum Commands {
         codex: bool,
         #[arg(long)]
         cursor: bool,
+        #[arg(long)]
+        antigravity: bool,
+        #[arg(long)]
+        opencode: bool,
         #[arg(long)]
         all: bool,
         #[arg(long)]
@@ -180,10 +187,11 @@ fn main() -> Result<()> {
                 print!("{formatted}");
             }
         }
-        Commands::Setup { claude, codex, cursor, all, project, yes, dry_run, exe } => {
-            let (do_claude, do_codex, do_cursor) = (claude || all, codex || all, cursor || all);
-            if !(do_claude || do_codex || do_cursor) {
-                return Err(anyhow!("specify at least one target: --claude, --codex, --cursor, or --all"));
+        Commands::Setup { claude, codex, cursor, antigravity, opencode, all, project, yes, dry_run, exe } => {
+            let (do_claude, do_codex, do_cursor, do_agy, do_oc) =
+                (claude || all, codex || all, cursor || all, antigravity || all, opencode || all);
+            if !(do_claude || do_codex || do_cursor || do_agy || do_oc) {
+                return Err(anyhow!("specify at least one target: --claude, --codex, --cursor, --antigravity, --opencode, or --all"));
             }
             let exe_path = exe.map(Ok).unwrap_or_else(std::env::current_exe)?;
             let home = dirs::home_dir().ok_or_else(|| anyhow!("could not determine home directory"))?;
@@ -192,9 +200,27 @@ fn main() -> Result<()> {
                 let p = project.as_ref().map_or_else(|| home.join(".claude/settings.json"), |d| d.join(".claude/settings.json"));
                 plans.push(plan_claude_settings(&p, &exe_path)?);
             }
-            if do_codex {
-                let p = project.as_ref().map_or_else(|| home.join(".codex/AGENTS.md"), |d| d.join("AGENTS.md"));
-                plans.push(plan_codex_agents(&p, &exe_path)?);
+            if let Some(d) = &project && do_codex && do_oc {
+                plans.push(plan_shared_agents(&d.join("AGENTS.md"), &exe_path)?);
+            } else {
+                if do_codex {
+                    let p = project.as_ref().map_or_else(|| home.join(".codex/AGENTS.md"), |d| d.join("AGENTS.md"));
+                    plans.push(plan_codex_agents(&p, &exe_path)?);
+                }
+                if do_oc {
+                    let p = match &project {
+                        Some(d) => d.join("AGENTS.md"),
+                        None => std::env::var_os("XDG_CONFIG_HOME")
+                            .map(PathBuf::from)
+                            .unwrap_or_else(|| home.join(".config"))
+                            .join("opencode/AGENTS.md"),
+                    };
+                    plans.push(plan_opencode_agents(&p, &exe_path)?);
+                }
+            }
+            if do_agy {
+                let p = project.as_ref().map_or_else(|| home.join(".gemini/config/GEMINI.md"), |d| d.join("GEMINI.md"));
+                plans.push(plan_antigravity_rule(&p, &exe_path)?);
             }
             if do_cursor {
                 let root = project.clone().unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
@@ -227,6 +253,12 @@ fn main() -> Result<()> {
                     Some(bak) => println!("Updated {} (backup: {})", p.path.display(), bak.display()),
                     None => println!("Created {}", p.path.display()),
                 }
+            }
+            if !base.join("memora.db").exists() {
+                println!(
+                    "Next step: run \"{}\" index --dir \"<your-notes-folder>\" (or drop .md notes in ~/.memora/notes and run \"{}\" index)",
+                    exe_path.display(), exe_path.display()
+                );
             }
         }
     }
