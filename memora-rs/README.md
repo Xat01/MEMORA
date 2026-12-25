@@ -10,26 +10,27 @@
 
 ## New-User Setup Guide (2 Steps — Zero Manual CLI Afterward)
 
-### 1. Download (or Build) the Binary
-- **Prebuilt (recommended, no Rust needed):** grab the latest archive for Windows x64, macOS (`arm64` / `x64`), or Linux x64 from **[GitHub Releases](https://github.com/Xat01/MEMORA/releases/latest)**.
+### 1. Download (or Install) the Binary
+- **Prebuilt (recommended, no Rust needed):** download the latest archive for Windows x64, macOS (`arm64` / `x64`), or Linux x64 from **[GitHub Releases](https://github.com/Xat01/MEMORA/releases/latest)**, extract it, and run `.\memora.exe setup` (`./memora setup` on macOS/Linux) from that folder.
 - **From source (requires Rust 1.88+):**
   ```bash
   git clone https://github.com/Xat01/MEMORA.git && cd MEMORA/memora-rs
-  cargo build --release
+  cargo install --path .
   ```
+  *Installs `memora` into `~/.cargo/bin` (already on `PATH`) so you never hunt inside `target/release/` and configs keep working even if you delete the clone. (Prefer `cargo build --release`? The binary is at `target/release/memora.exe` / `target/release/memora`.)*
 
-### 2. Run One Command: `memora setup`
+### 2. Run One Command From Any Folder: `memora setup`
 ```powershell
 # Preview exact diffs & target DB (writes nothing):
-memora.exe setup --dry-run
+memora setup --dry-run
 
 # Auto-detects installed apps, shows diff, creates .bak backups, asks [y/N],
 # initializes ~/.memora/memora.db, and caches potion-base-8M once (offline after):
-memora.exe setup
+memora setup
 
 # Optional: index an existing Obsidian vault / Markdown folder at the same time
 # (remembered for future hooks & protects captured/* notes automatically):
-memora.exe setup --vault "C:\path\to\your\notes"
+memora setup --vault "C:\path\to\your\notes"
 ```
 
 | Flag | Global Path (default) | Project Path (`--project <dir>`) | Mechanism |
