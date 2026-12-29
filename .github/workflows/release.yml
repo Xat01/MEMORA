@@ -27,12 +27,12 @@ jobs:
             asset: memora-linux-x86_64.tar.gz
             bin: memora
             run_tests: true
-          - os: macos-14
+          - os: macos-15
             target: aarch64-apple-darwin
             asset: memora-macos-arm64.tar.gz
             bin: memora
             run_tests: true
-          - os: macos-14
+          - os: macos-15
             target: x86_64-apple-darwin
             asset: memora-macos-x86_64.tar.gz
             bin: memora
