@@ -99,7 +99,9 @@ fn memory_instructions(exe_path: &Path, source_name: &str) -> String {
          - Recall relevant context before starting non-trivial tasks:\n\
            `{exe_q} recall \"<topic>\" --budget 400`\n\
          - Save durable decisions, fixes, and preferences:\n\
-           `{exe_q} save \"<concise summary>\" --title \"<short title>\" --source {source_name}`"
+           `{exe_q} save \"<concise summary>\" --title \"<short title>\" --source {source_name}`\n\
+         - Before switching AI apps, save a handoff:\n\
+           `{exe_q} handoff save --goal \"<goal>\" --next \"<next>\" --source {source_name}`"
     )
 }
 

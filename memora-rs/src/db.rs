@@ -214,6 +214,27 @@ impl Store {
             pending_vectors: q("SELECT COUNT(*) FROM chunks WHERE embedding_status = 'pending'")?,
         })
     }
+
+    pub fn latest_handoff_for_repo(&self, repo_slug: Option<&str>) -> Result<Option<(String, String, String)>> {
+        let pattern = match repo_slug.filter(|s| !s.is_empty()) {
+            Some(s) => format!("captured/handoffs/{s}/%"),
+            None => "captured/handoffs/%".to_string(),
+        };
+        self.conn
+            .query_row(
+                "SELECT f.path, c.heading_path, cf.content
+                 FROM files f
+                 JOIN chunks c ON c.file_path = f.path AND c.chunk_index = 0
+                 JOIN chunks_fts cf ON cf.chunk_id = c.id
+                 WHERE f.path LIKE ?1
+                 ORDER BY f.mtime_ms DESC, f.path DESC
+                 LIMIT 1",
+                params![pattern],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(Into::into)
+    }
 }
 
 #[cfg(test)]

@@ -3,10 +3,12 @@ use std::collections::{HashMap, HashSet};
 
 use crate::db::Store;
 use crate::embedder::MmapEmbedder;
+use crate::handoff::repo_slug;
 
 pub const BM25_WEIGHT: f64 = 1.5;
 pub const VEC_WEIGHT: f64 = 1.0;
 pub const RRF_K: f64 = 60.0;
+pub const REPO_BOOST: f64 = 1.35;
 
 #[derive(Debug, Clone)]
 pub struct RecallHit {
@@ -39,26 +41,54 @@ fn dot_f32_blob(blob: &[u8], q: &[f32]) -> f32 {
     blob.as_chunks::<4>().0.iter().zip(q.iter()).map(|(b, qv)| f32::from_le_bytes(*b) * qv).sum()
 }
 
+fn matches_repo(file_path: &str, heading_path: &str, content: &str, repo_lc: &str, slug: &str) -> bool {
+    let fp = file_path.to_ascii_lowercase();
+    if fp.contains(&format!("captured/handoffs/{slug}/")) { return true; }
+    if fp.split('/').any(|seg| {
+        let stem = seg.strip_suffix(".md").unwrap_or(seg);
+        stem == repo_lc || stem == slug
+    }) { return true; }
+    let ct = content.to_ascii_lowercase();
+    if ct.contains(&format!("repo: \"{repo_lc}\"")) || ct.contains(&format!("repo: \"{slug}\"")) { return true; }
+    heading_path.to_ascii_lowercase().contains(repo_lc)
+}
+
 pub fn recall(store: &Store, query: &str, k: usize, embedder: Option<&MmapEmbedder>) -> Result<Vec<RecallHit>> {
+    recall_with_repo(store, query, k, embedder, None)
+}
+
+pub fn recall_with_repo(
+    store: &Store, query: &str, k: usize, embedder: Option<&MmapEmbedder>, repo: Option<&str>,
+) -> Result<Vec<RecallHit>> {
     if query.trim().is_empty() || k == 0 {
         return Ok(Vec::new());
     }
+    let repo_filter = repo.map(str::trim).filter(|s| !s.is_empty()).map(|r| (r.to_ascii_lowercase(), repo_slug(r)));
     let fetch_k = (k * 4).max(30);
     let fts_q = prepare_fts5_query(query);
     let kw_hits = store.search_fts(&fts_q, fetch_k)?;
 
+    let bm25_only = |hits: Vec<crate::db::FtsHit>| -> Vec<RecallHit> {
+        let mut out: Vec<RecallHit> = hits.into_iter().map(|h| {
+            let mut score = -h.rank;
+            if let Some((rlc, slug)) = &repo_filter && matches_repo(&h.file_path, &h.heading_path, &h.content, rlc, slug) {
+                score *= REPO_BOOST;
+            }
+            RecallHit { chunk_id: h.chunk_id, file_path: h.file_path, heading_path: h.heading_path, content: h.content, score, source: "bm25" }
+        }).collect();
+        if repo_filter.is_some() {
+            out.sort_unstable_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+        }
+        out.truncate(k);
+        out
+    };
+
     let Some(emb) = embedder else {
-        return Ok(kw_hits.into_iter().take(k).map(|h| RecallHit {
-            chunk_id: h.chunk_id, file_path: h.file_path, heading_path: h.heading_path,
-            content: h.content, score: -h.rank, source: "bm25",
-        }).collect());
+        return Ok(bm25_only(kw_hits));
     };
     let vectors = store.load_all_vectors()?;
     if vectors.is_empty() {
-        return Ok(kw_hits.into_iter().take(k).map(|h| RecallHit {
-            chunk_id: h.chunk_id, file_path: h.file_path, heading_path: h.heading_path,
-            content: h.content, score: -h.rank, source: "bm25",
-        }).collect());
+        return Ok(bm25_only(kw_hits));
     }
 
     let q_vec = emb.encode(query);
@@ -89,18 +119,25 @@ pub fn recall(store: &Store, query: &str, k: usize, embedder: Option<&MmapEmbedd
         (kw.unwrap_or(0.0) + vc.unwrap_or(0.0), id, src)
     }).collect();
     fused.sort_unstable_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-    fused.truncate(k);
+    let pool = if repo_filter.is_some() { fetch_k.min(20).max(k) } else { k };
+    fused.truncate(pool);
 
     let missing: Vec<String> = fused.iter().filter(|(_, id, _)| !kw_meta.contains_key(id)).map(|(_, id, _)| (*id).to_string()).collect();
     let extra = store.fetch_chunks_by_ids(&missing)?;
     let mut out = Vec::with_capacity(fused.len());
-    for (score, id, source) in fused {
-        if let Some(&(fp, hp, ct)) = kw_meta.get(id) {
+    for (mut score, id, source) in fused {
+        let row = kw_meta.get(id).copied().or_else(|| extra.get(id).map(|(f, h, c)| (f.as_str(), h.as_str(), c.as_str())));
+        if let Some((fp, hp, ct)) = row {
+            if let Some((rlc, slug)) = &repo_filter && matches_repo(fp, hp, ct, rlc, slug) {
+                score *= REPO_BOOST;
+            }
             out.push(RecallHit { chunk_id: id.into(), file_path: fp.into(), heading_path: hp.into(), content: ct.into(), score, source });
-        } else if let Some((fp, hp, ct)) = extra.get(id) {
-            out.push(RecallHit { chunk_id: id.into(), file_path: fp.clone(), heading_path: hp.clone(), content: ct.clone(), score, source });
         }
     }
+    if repo_filter.is_some() {
+        out.sort_unstable_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+    }
+    out.truncate(k);
     Ok(out)
 }
 
@@ -113,11 +150,20 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
 }
 
 pub fn format_for_prompt(hits: &[RecallHit], budget_tokens: usize, mode_label: &str) -> String {
+    format_for_prompt_with_repo(hits, budget_tokens, mode_label, None)
+}
+
+pub fn format_for_prompt_with_repo(
+    hits: &[RecallHit], budget_tokens: usize, mode_label: &str, repo: Option<&str>,
+) -> String {
     if hits.is_empty() {
         return String::new();
     }
     let max_chars = budget_tokens.saturating_mul(4).max(80);
-    let mut out = format!("[MEMORA | {mode_label} | {} hits]\n", hits.len());
+    let mut out = match repo.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(r) => format!("[MEMORA | {mode_label} | repo:{r} | {} hits]\n", hits.len()),
+        None => format!("[MEMORA | {mode_label} | {} hits]\n", hits.len()),
+    };
     for h in hits {
         let header = format!("- [{} > {}]\n  ", h.file_path, h.heading_path);
         let used = out.chars().count() + header.chars().count() + 1;
@@ -168,5 +214,18 @@ mod tests {
             content: "مرحبا🚀 ".repeat(80), score: 1.0, source: "bm25" }];
         let formatted = format_for_prompt(&long_hits, 30, "fast");
         assert!(formatted.chars().count() <= 125 && formatted.contains("..."));
+    }
+
+    #[test]
+    fn repo_scoped_recall_boosts_matching_repo() {
+        let dir = tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("memora.db")).unwrap();
+        store.replace_file_chunks(&FileMeta { path: "other/note.md".into(), mtime_ms: 1, size: 20, content_hash: "h1".into() },
+            &chunk_markdown("other/note.md", "# Auth\ntoken refresh notes", 500)).unwrap();
+        store.replace_file_chunks(&FileMeta { path: "captured/memora/1-fix.md".into(), mtime_ms: 1, size: 20, content_hash: "h2".into() },
+            &chunk_markdown("captured/memora/1-fix.md", "---\nrepo: \"memora\"\n---\n# Auth\ntoken refresh notes", 500)).unwrap();
+        let hits = recall_with_repo(&store, "token refresh", 2, None, Some("MEMORA")).unwrap();
+        assert_eq!(hits[0].file_path, "captured/memora/1-fix.md");
+        assert!(format_for_prompt_with_repo(&hits, 200, "fast", Some("MEMORA")).contains("repo:MEMORA"));
     }
 }
