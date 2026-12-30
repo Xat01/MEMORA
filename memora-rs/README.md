@@ -2,7 +2,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-emerald.svg)](LICENSE)
 
-> **Zero-daemon, zero-venv persistent memory for AI apps — zero-bloat hooks + built-in 3-tool MCP.**
+> **Zero-daemon, zero-venv persistent memory for AI apps — zero-bloat hooks + built-in 4-tool MCP.**
 
 `memora-rs` compiles to one standalone **`~6.5 MB`** executable (`memora` / `memora.exe`) with bundled SQLite FTS5, zero-copy `mmap` local embeddings (`minishlab/potion-base-8M`), and a tiny built-in stdio MCP server (`memora mcp`) for Claude Desktop. No Python virtualenv, no Docker, no Ollama server, no ChromaDB, and no mandatory Obsidian setup.
 
@@ -36,7 +36,7 @@ memora setup --vault "C:\path\to\your\notes"
 | Flag | Global Path (default) | Project Path (`--project <dir>`) | Mechanism |
 | --- | --- | --- | --- |
 | `--claude` | `~/.claude/settings.json` | `<dir>/.claude/settings.json` | `SessionStart` (`index`) + `UserPromptSubmit` (`recall --from-hook --budget 400`) |
-| `--claude-desktop` | `claude_desktop_config.json` *(std + Win MSIX)* | *(global only — skipped with `--all --project`)* | Built-in 3-tool stdio `memora mcp` (`recall`, `save`, `index`) |
+| `--claude-desktop` | `claude_desktop_config.json` *(std + Win MSIX)* | *(global only — skipped with `--all --project`)* | Built-in 4-tool stdio `memora mcp` (`recall`, `save`, `index`, `handoff`) |
 | `--codex` | `~/.codex/AGENTS.md` | `<dir>/AGENTS.md` | Managed `<!-- MEMORA:START/END -->` block |
 | `--opencode` | `~/.config/opencode/AGENTS.md` | `<dir>/AGENTS.md` | Managed `<!-- MEMORA:START/END -->` block *(deduped with `--codex`)* |
 | `--antigravity` | `~/.gemini/config/GEMINI.md` | `<dir>/GEMINI.md` | Managed `<!-- MEMORA:START/END -->` block |
@@ -77,9 +77,12 @@ After setup, your AI apps invoke `memora` automatically using the exact absolute
 | Command | Description |
 | --- | --- |
 | `memora index [--dir <path>] [--full] [--no-embed]` | Incremental SHA-256 index + pending vector backfill |
-| `memora save "<text>" [--title <t>] [--tags a,b] [--source <s>]` | Write plain `.md` note under `captured/` and index immediately |
-| `memora recall "<query>" [--budget 400] [--k 5] [--fast\|--hybrid]` | Token-budgeted recall for prompt injection (`--from-hook` reads Claude stdin JSON) |
-| `memora mcp [--db <path>] [--dir <path>]` | Run built-in 3-tool stdio MCP server (`recall`, `save`, `index`) |
+| `memora save "<text>" [--title <t>] [--tags a,b] [--source <s>] [--repo <r>\|--no-repo]` | Write plain `.md` note (auto-tagged with git repo) and index immediately |
+| `memora handoff save --goal <g> --next <n> [--decisions <d>] [--blockers <b>] [--source <s>]` | Capture git-anchored handoff capsule before switching AI apps |
+| `memora handoff show [--repo <r>] [--any] [--budget 400]` | Show latest handoff for the current repo (or any repo) |
+| `memora recall "<query>" [--budget 400] [--k 5] [--fast\|--hybrid] [--repo <r>\|--global]` | Token-budgeted recall with active-repo boost (`--from-hook` reads Claude stdin JSON) |
+| `memora mcp [--db <path>] [--dir <path>]` | Run built-in 4-tool stdio MCP server (`recall`, `save`, `index`, `handoff`) |
+| `memora doctor [--project <dir>] [--json]` | Check DB integrity, offline embeddings, all 7 app configs, and active git handoff |
 | `memora setup [--vault <dir>] [--claude] [--claude-desktop] [--codex] [--cursor] [--antigravity] [--gemini] [--opencode] [--all]` | Auto-detect apps (when no flag given), preview diff, `.bak` backups & `[y/N]` |
 
 ---

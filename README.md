@@ -7,7 +7,7 @@
 [![Zero Ollama](https://img.shields.io/badge/Embeddings-Zero%20Ollama%20%2F%20mmap-22c55e?style=flat-square)](#benchmarks)
 [![License: MIT](https://img.shields.io/badge/License-MIT-e2e8f0?style=flat-square)](LICENSE)
 
-**Your AI forgets everything the moment you close a chat. MEMORA fixes that in one binary — no cloud, no Ollama, no Python venv. Zero-bloat hooks + optional built-in 3-tool MCP.**
+**Your AI forgets everything the moment you close a chat. MEMORA fixes that in one binary — no cloud, no Ollama, no Python venv. Zero-bloat hooks + optional built-in 4-tool MCP.**
 
 [Quickstart](#-60-second-setup) · [Why MEMORA](#-why-memora) · [Benchmarks](#-real-benchmarks) · [Supported Apps](#-works-automatically-in-7-ai-apps) · [V2 vs V1](#-rust-v2-vs-python-v1) · [Architecture](#-under-the-hood) · [Python V1](#-python-v1-full-mcp-suite)
 
@@ -23,7 +23,8 @@ MEMORA V2 (`memora-rs/`) takes the opposite path:
 - **One portable `6.45 MB` binary** — SQLite FTS5 is bundled directly inside `memora.exe` / `memora`. No Python, no Node, no Docker.
 - **Zero-daemon semantic search** — Distilled `minishlab/potion-base-8M` embeddings run straight from a zero-copy `mmap` file. Auto-caches once (~30 MB), runs **100% offline forever after**.
 - **Plain Markdown stays yours** — Notes live as readable `.md` files in `~/.memora/notes/` (or your existing Obsidian vault). Never locked in, never uploaded.
-- **Zero-bloat hooks + built-in 3-tool MCP** — Hooks inject only the top **~400 relevant tokens** in `~100 ms`; GUI apps like Claude Desktop get a tiny built-in `memora mcp` server (`recall`, `save`, `index` — ~250 schema tokens vs. V1's 2,500+).
+- **Zero-bloat hooks + built-in 4-tool MCP** — Hooks inject only the top **~400 relevant tokens** in `~100 ms`; GUI apps like Claude Desktop get a tiny built-in `memora mcp` server (`recall`, `save`, `index`, `handoff`).
+- **Cross-agent handoffs & diagnostics (`v2.1`)** — `memora handoff save` / `show` anchors goal/next-step state to git repo, branch, `HEAD`, and dirty files; `memora recall` auto-boosts the active repo; `memora doctor` checks DB, model cache, and all 7 wired apps.
 
 ---
 
@@ -62,7 +63,7 @@ memora setup --vault "C:\path\to\your\notes"
 | Flag | Global Config (default) | Project Config (`--project <dir>`) | How It Fires |
 | --- | --- | --- | --- |
 | `--claude` | `~/.claude/settings.json` | `<dir>/.claude/settings.json` | `SessionStart` (`index`) + `UserPromptSubmit` (`recall --from-hook --budget 400`) |
-| `--claude-desktop` | `claude_desktop_config.json` *(std + Win MSIX)* | *(global only — skipped with `--all --project`)* | Built-in 3-tool stdio `memora mcp` (`recall`, `save`, `index`) |
+| `--claude-desktop` | `claude_desktop_config.json` *(std + Win MSIX)* | *(global only — skipped with `--all --project`)* | Built-in 4-tool stdio `memora mcp` (`recall`, `save`, `index`, `handoff`) |
 | `--codex` | `~/.codex/AGENTS.md` | `<dir>/AGENTS.md` | Managed `<!-- MEMORA:START/END -->` block |
 | `--opencode` | `~/.config/opencode/AGENTS.md` | `<dir>/AGENTS.md` | Managed `<!-- MEMORA:START/END -->` block *(deduped with `--codex`)* |
 | `--antigravity` | `~/.gemini/config/GEMINI.md` | `<dir>/GEMINI.md` | Managed `<!-- MEMORA:START/END -->` block |
