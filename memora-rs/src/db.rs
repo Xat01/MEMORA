@@ -215,6 +215,10 @@ impl Store {
         })
     }
 
+    pub fn quick_check(&self) -> Result<String> {
+        self.conn.query_row("PRAGMA quick_check", [], |r| r.get(0)).map_err(Into::into)
+    }
+
     pub fn latest_handoff_for_repo(&self, repo_slug: Option<&str>) -> Result<Option<(String, String, String)>> {
         let pattern = match repo_slug.filter(|s| !s.is_empty()) {
             Some(s) => format!("captured/handoffs/{s}/%"),

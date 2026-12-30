@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use memora::db::Store;
+use memora::doctor::{format_doctor_json, format_doctor_report, run_doctor};
 use memora::embedder::{MmapEmbedder, offline_env_set, resolve_or_download_model};
 use memora::handoff::{HandoffInput, detect_git_context, format_handoff_show, repo_slug, save_handoff};
 use memora::indexer::{backfill_embeddings, index_vault, remember_vault_dir, resolve_index_dir};
@@ -89,7 +90,7 @@ enum Commands {
         #[arg(long)]
         model_dir: Option<PathBuf>,
     },
-    /// Run thin 3-tool stdio MCP server (for Claude Desktop & MCP clients)
+    /// Run thin 4-tool stdio MCP server (for Claude Desktop & MCP clients)
     Mcp {
         #[arg(long)]
         db: Option<PathBuf>,
@@ -97,6 +98,17 @@ enum Commands {
         dir: Option<PathBuf>,
         #[arg(long)]
         model_dir: Option<PathBuf>,
+    },
+    /// Diagnose DB health, cached embeddings, wired apps, and git handoff status
+    Doctor {
+        #[arg(long)]
+        db: Option<PathBuf>,
+        #[arg(long)]
+        model_dir: Option<PathBuf>,
+        #[arg(long)]
+        project: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
     },
     /// Wire MEMORA into Claude Code, Claude Desktop, Codex, Cursor, Antigravity, Gemini CLI & OpenCode
     Setup {
@@ -319,6 +331,14 @@ fn main() -> Result<()> {
             let db_path = db.unwrap_or_else(|| base.join("memora.db"));
             let notes_dir = dir.unwrap_or_else(|| base.join("notes"));
             memora::mcp::run_stdio(&base, &db_path, &notes_dir, model_dir.as_deref())?;
+        }
+        Commands::Doctor { db, model_dir, project, json } => {
+            let db_path = db.unwrap_or_else(|| base.join("memora.db"));
+            let home = dirs::home_dir().ok_or_else(|| anyhow!("could not determine home directory"))?;
+            let cwd = std::env::current_dir().unwrap_or_default();
+            let exe_path = std::env::current_exe()?;
+            let rep = run_doctor(&base, &db_path, model_dir.as_deref(), &home, &cwd, project.as_deref(), &claude_desktop_config_paths(), &exe_path);
+            print!("{}", if json { format!("{}\n", format_doctor_json(&rep)?) } else { format_doctor_report(&rep) });
         }
         Commands::Setup { claude, claude_desktop, codex, cursor, antigravity, gemini, opencode, all, project, vault, no_embed, yes, dry_run, exe } => {
             let exe_path = exe.map(Ok).unwrap_or_else(std::env::current_exe)?;

@@ -1,5 +1,6 @@
 pub mod chunker;
 pub mod db;
+pub mod doctor;
 pub mod embedder;
 pub mod handoff;
 pub mod indexer;
