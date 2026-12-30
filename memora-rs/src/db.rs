@@ -224,20 +224,20 @@ impl Store {
             Some(s) => format!("captured/handoffs/{s}/%"),
             None => "captured/handoffs/%".to_string(),
         };
-        self.conn
-            .query_row(
-                "SELECT f.path, c.heading_path, cf.content
-                 FROM files f
-                 JOIN chunks c ON c.file_path = f.path AND c.chunk_index = 0
-                 JOIN chunks_fts cf ON cf.chunk_id = c.id
-                 WHERE f.path LIKE ?1
-                 ORDER BY f.mtime_ms DESC, f.path DESC
-                 LIMIT 1",
-                params![pattern],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()
-            .map_err(Into::into)
+        let Some(path) = self.conn
+            .query_row("SELECT path FROM files WHERE path LIKE ?1 ORDER BY mtime_ms DESC, path DESC LIMIT 1", params![pattern], |r| r.get::<_, String>(0))
+            .optional()? else { return Ok(None); };
+        let mut stmt = self.conn.prepare(
+            "SELECT c.heading_path, cf.content FROM chunks c JOIN chunks_fts cf ON cf.chunk_id = c.id WHERE c.file_path = ?1 ORDER BY c.chunk_index ASC",
+        )?;
+        let rows: Vec<(String, String)> = stmt.query_map(params![&path], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        let Some((first_hp, _)) = rows.first() else { return Ok(None); };
+        let title = first_hp.split("::").next().unwrap_or(first_hp).to_string();
+        let body = rows.iter().map(|(hp, ct)| match hp.rsplit_once("::") {
+            Some((_, sub)) => format!("## {sub}\n{ct}"),
+            None => ct.clone(),
+        }).collect::<Vec<_>>().join("\n\n");
+        Ok(Some((path, title, body)))
     }
 }
 
