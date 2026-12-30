@@ -5,9 +5,10 @@ use std::path::{Path, PathBuf};
 
 use crate::db::Store;
 use crate::embedder::{MmapEmbedder, offline_env_set, resolve_or_download_model};
+use crate::handoff::{HandoffInput, format_handoff_show, repo_slug, save_handoff};
 use crate::indexer::{backfill_embeddings, index_vault, remember_vault_dir, resolve_index_dir};
-use crate::recall::{format_for_prompt, recall};
-use crate::save::save_note;
+use crate::recall::{format_for_prompt_with_repo, recall_with_repo};
+use crate::save::save_note_with_repo;
 
 pub fn run_stdio(base_dir: &Path, db_path: &Path, notes_dir: &Path, model_dir: Option<&Path>) -> Result<()> {
     serve_io(io::stdin().lock(), io::stdout().lock(), base_dir, db_path, notes_dir, model_dir)
@@ -24,7 +25,8 @@ fn tool_list() -> Value {
                     "query": { "type": "string", "description": "Search query" },
                     "budget": { "type": "integer", "description": "Max output tokens (default 400)" },
                     "k": { "type": "integer", "description": "Max hits (default 5)" },
-                    "fast": { "type": "boolean", "description": "BM25-only fast mode" }
+                    "fast": { "type": "boolean", "description": "BM25-only fast mode" },
+                    "repo": { "type": "string", "description": "Optional repo name to boost" }
                 },
                 "required": ["query"]
             }
@@ -38,7 +40,8 @@ fn tool_list() -> Value {
                     "content": { "type": "string", "description": "Note body" },
                     "title": { "type": "string", "description": "Short title" },
                     "tags": { "type": "array", "items": { "type": "string" } },
-                    "source": { "type": "string", "description": "Source agent label" }
+                    "source": { "type": "string", "description": "Source agent label" },
+                    "repo": { "type": "string", "description": "Optional repo name tag" }
                 },
                 "required": ["content"]
             }
@@ -51,6 +54,23 @@ fn tool_list() -> Value {
                 "properties": {
                     "dir": { "type": "string", "description": "Optional vault directory override" },
                     "full": { "type": "boolean", "description": "Force full re-index" }
+                }
+            }
+        },
+        {
+            "name": "handoff",
+            "description": "Save or show a git-anchored cross-agent session handoff.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["save", "show"], "description": "save or show (default show)" },
+                    "goal": { "type": "string", "description": "Active goal (required for save)" },
+                    "next": { "type": "string", "description": "Exact next step (required for save)" },
+                    "decisions": { "type": "string" },
+                    "blockers": { "type": "string" },
+                    "repo": { "type": "string" },
+                    "source": { "type": "string" },
+                    "budget": { "type": "integer", "description": "Max tokens for show (default 400)" }
                 }
             }
         }
@@ -89,25 +109,53 @@ impl McpState<'_> {
                 let budget = args.get("budget").and_then(Value::as_u64).unwrap_or(400) as usize;
                 let k = args.get("k").and_then(Value::as_u64).unwrap_or(5) as usize;
                 let fast = args.get("fast").and_then(Value::as_bool).unwrap_or(false);
+                let repo = args.get("repo").and_then(Value::as_str);
                 if !self.db_path.exists() { return Ok("No memories indexed yet.".into()); }
                 let store = Store::open_readonly(self.db_path)?;
                 let emb = if fast { None } else { self.ensure_embedder(false) };
                 let label = if emb.is_some() { "hybrid" } else { "fast" };
-                let hits = recall(&store, query, k, emb)?;
-                let out = format_for_prompt(&hits, budget, label);
+                let hits = recall_with_repo(&store, query, k, emb, repo)?;
+                let out = format_for_prompt_with_repo(&hits, budget, label, repo);
                 Ok(if out.is_empty() { "No matching memories found.".into() } else { out })
             })(),
             "save" => (|| {
                 let content = args.get("content").and_then(Value::as_str).unwrap_or("");
                 let title = args.get("title").and_then(Value::as_str);
                 let source = args.get("source").and_then(Value::as_str).unwrap_or("mcp");
+                let repo = args.get("repo").and_then(Value::as_str);
                 let tags: Vec<String> = args.get("tags").and_then(Value::as_array)
                     .map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default();
                 let notes_dir = self.notes_dir;
                 let mut store = Store::open(self.db_path)?;
                 let emb = self.ensure_embedder(true);
-                let s = save_note(&mut store, notes_dir, content, title, &tags, Some(source), emb)?;
+                let s = save_note_with_repo(&mut store, notes_dir, content, title, &tags, Some(source), repo, emb)?;
                 Ok(format!("Saved {} ({} chunks, {} vecs)", s.rel_path, s.chunks, s.embedded))
+            })(),
+            "handoff" => (|| {
+                let action = args.get("action").and_then(Value::as_str).unwrap_or("show");
+                if action == "save" {
+                    let goal = args.get("goal").and_then(Value::as_str).unwrap_or("");
+                    let next = args.get("next").and_then(Value::as_str).unwrap_or("");
+                    let source = args.get("source").and_then(Value::as_str).unwrap_or("mcp");
+                    let notes_dir = self.notes_dir;
+                    let mut store = Store::open(self.db_path)?;
+                    let emb = self.ensure_embedder(true);
+                    let cwd = std::env::current_dir().unwrap_or_default();
+                    let h = save_handoff(&mut store, notes_dir, &cwd, &HandoffInput {
+                        goal, next_step: next, decisions: args.get("decisions").and_then(Value::as_str),
+                        blockers: args.get("blockers").and_then(Value::as_str), source, repo_override: args.get("repo").and_then(Value::as_str),
+                    }, emb)?;
+                    Ok(format!("Saved handoff {} [{} | {} @ {}]", h.rel_path, h.repo, h.branch, h.head))
+                } else {
+                    if !self.db_path.exists() { return Ok("No handoffs recorded yet.".into()); }
+                    let budget = args.get("budget").and_then(Value::as_u64).unwrap_or(400) as usize;
+                    let slug = args.get("repo").and_then(Value::as_str).map(repo_slug);
+                    let store = Store::open_readonly(self.db_path)?;
+                    match store.latest_handoff_for_repo(slug.as_deref())? {
+                        Some((p, hd, ct)) => Ok(format_handoff_show(&p, &hd, &ct, budget)),
+                        None => Ok("No matching handoff found.".into()),
+                    }
+                }
             })(),
             "index" => (|| {
                 let full = args.get("full").and_then(Value::as_bool).unwrap_or(false);
@@ -200,16 +248,20 @@ mod tests {
             r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"save","arguments":{"content":"hello world rust","title":"Note"}}}"#,
             r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"recall","arguments":{"query":"rust"}}}"#,
             r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"save","arguments":{"content":"  "}}}"#,
+            r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"handoff","arguments":{"action":"save","goal":"Ship v2.1","next":"Run doctor","repo":"MEMORA"}}}"#,
+            r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"handoff","arguments":{"action":"show","repo":"MEMORA"}}}"#,
         ].join("\n");
         let mut out = Vec::new();
         serve_io(io::Cursor::new(reqs), &mut out, dir.path(), &dir.path().join("memora.db"), &dir.path().join("notes"), Some(&mdir)).unwrap();
         let lines: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
-        assert_eq!(lines.len(), 6); // notification emitted 0 bytes
+        assert_eq!(lines.len(), 8); // notification emitted 0 bytes
         assert_eq!(lines[0]["result"]["protocolVersion"], "2025-03-26");
         assert_eq!(lines[1]["id"], "p");
-        assert_eq!(lines[2]["result"]["tools"].as_array().unwrap().len(), 3);
+        assert_eq!(lines[2]["result"]["tools"].as_array().unwrap().len(), 4);
         assert_eq!(lines[3]["result"]["isError"], false);
         assert!(lines[4]["result"]["content"][0]["text"].as_str().unwrap().contains("hello world rust"));
         assert_eq!(lines[5]["result"]["isError"], true);
+        assert_eq!(lines[6]["result"]["isError"], false);
+        assert!(lines[7]["result"]["content"][0]["text"].as_str().unwrap().contains("Ship v2.1"));
     }
 }

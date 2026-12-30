@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use crate::chunker::{DEFAULT_MAX_CHARS, chunk_markdown, sha256_hex};
 use crate::db::{FileMeta, Store, now_ms};
 use crate::embedder::{MmapEmbedder, format_chunk_for_embedding};
+use crate::handoff::repo_slug;
 
 #[derive(Debug, Clone)]
 pub struct SaveResult {
@@ -46,23 +47,46 @@ pub fn save_note(
     source: Option<&str>,
     embedder: Option<&MmapEmbedder>,
 ) -> Result<SaveResult> {
+    save_note_with_repo(store, notes_dir, content, title, tags, source, None, embedder)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn save_note_with_repo(
+    store: &mut Store,
+    notes_dir: &Path,
+    content: &str,
+    title: Option<&str>,
+    tags: &[String],
+    source: Option<&str>,
+    repo: Option<&str>,
+    embedder: Option<&MmapEmbedder>,
+) -> Result<SaveResult> {
     let body = content.trim();
     if body.is_empty() {
         return Err(anyhow!("cannot save empty note"));
     }
     let ts = now_ms();
-    let heading = title.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("Captured Note");
+    let heading = title.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("Captured Note").replace(['\n', '\r'], " ");
     let src = source.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("manual");
-    let captured_dir = notes_dir.join("captured");
+    let clean_repo = repo.map(str::trim).filter(|s| !s.is_empty());
+    let slug_opt = clean_repo.map(repo_slug);
+    let captured_dir = match &slug_opt {
+        Some(s) => notes_dir.join("captured").join(s),
+        None => notes_dir.join("captured"),
+    };
     fs::create_dir_all(&captured_dir)?;
 
-    let fname = format!("{ts}-{}.md", slugify(heading));
-    let rel_path = format!("captured/{fname}");
+    let fname = format!("{ts}-{}.md", slugify(&heading));
+    let rel_path = match &slug_opt {
+        Some(s) => format!("captured/{s}/{fname}"),
+        None => format!("captured/{fname}"),
+    };
     let full_path = captured_dir.join(&fname);
     let tag_yaml = tags.iter().map(|t| yaml_quote(t.trim())).collect::<Vec<_>>().join(", ");
+    let repo_line = clean_repo.map(|r| format!("repo: {}\n", yaml_quote(r))).unwrap_or_default();
     let md = format!(
-        "---\ntitle: {}\nsource: {}\ntags: [{}]\ncreated_at: {ts}\n---\n\n# {heading}\n\n{body}\n",
-        yaml_quote(heading), yaml_quote(src), tag_yaml
+        "---\ntitle: {}\nsource: {}\n{repo_line}tags: [{}]\ncreated_at: {ts}\n---\n\n# {heading}\n\n{body}\n",
+        yaml_quote(&heading), yaml_quote(src), tag_yaml
     );
     fs::write(&full_path, md.as_bytes())?;
 

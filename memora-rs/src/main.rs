@@ -7,9 +7,10 @@ use std::time::Instant;
 
 use memora::db::Store;
 use memora::embedder::{MmapEmbedder, offline_env_set, resolve_or_download_model};
+use memora::handoff::{HandoffInput, detect_git_context, format_handoff_show, repo_slug, save_handoff};
 use memora::indexer::{backfill_embeddings, index_vault, remember_vault_dir, resolve_index_dir};
-use memora::recall::{format_for_prompt, recall};
-use memora::save::save_note;
+use memora::recall::{format_for_prompt_with_repo, recall_with_repo};
+use memora::save::save_note_with_repo;
 use memora::setup::{
     apply_change, claude_desktop_config_paths, detect_installed_apps, format_diff_preview,
     has_legacy_antigravity_mcp, opencode_global_dir, plan_antigravity_rule, plan_claude_desktop,
@@ -49,6 +50,10 @@ enum Commands {
         #[arg(long, default_value = "manual")]
         source: String,
         #[arg(long)]
+        repo: Option<String>,
+        #[arg(long)]
+        no_repo: bool,
+        #[arg(long)]
         dir: Option<PathBuf>,
         #[arg(long)]
         db: Option<PathBuf>,
@@ -56,6 +61,11 @@ enum Commands {
         no_embed: bool,
         #[arg(long)]
         model_dir: Option<PathBuf>,
+    },
+    /// Save or show git-anchored cross-agent session handoffs
+    Handoff {
+        #[command(subcommand)]
+        action: HandoffAction,
     },
     /// Recall token-budgeted memories for LLM prompt injection
     Recall {
@@ -70,6 +80,10 @@ enum Commands {
         fast: bool,
         #[arg(long)]
         hybrid: bool,
+        #[arg(long)]
+        repo: Option<String>,
+        #[arg(long)]
+        global: bool,
         #[arg(long)]
         db: Option<PathBuf>,
         #[arg(long)]
@@ -114,6 +128,44 @@ enum Commands {
         dry_run: bool,
         #[arg(long)]
         exe: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+enum HandoffAction {
+    /// Save a git-anchored handoff capsule before switching AI apps
+    Save {
+        #[arg(long)]
+        goal: String,
+        #[arg(long)]
+        next: String,
+        #[arg(long)]
+        decisions: Option<String>,
+        #[arg(long)]
+        blockers: Option<String>,
+        #[arg(long, default_value = "manual")]
+        source: String,
+        #[arg(long)]
+        repo: Option<String>,
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        #[arg(long)]
+        db: Option<PathBuf>,
+        #[arg(long)]
+        no_embed: bool,
+        #[arg(long)]
+        model_dir: Option<PathBuf>,
+    },
+    /// Show the latest handoff for the current repo (or --any)
+    Show {
+        #[arg(long)]
+        repo: Option<String>,
+        #[arg(long)]
+        any: bool,
+        #[arg(long, default_value_t = 400)]
+        budget: usize,
+        #[arg(long)]
+        db: Option<PathBuf>,
     },
 }
 
@@ -171,13 +223,18 @@ fn main() -> Result<()> {
             let db_path = db.unwrap_or_else(|| base.join("memora.db"));
             run_index_and_embed(&base, &db_path, dir, full, no_embed, model_dir)?;
         }
-        Commands::Save { content, title, tags, source, dir, db, no_embed, model_dir } => {
+        Commands::Save { content, title, tags, source, repo, no_repo, dir, db, no_embed, model_dir } => {
             let notes_dir = match dir {
                 Some(p) => p,
                 None => { let d = base.join("notes"); fs::create_dir_all(&d)?; d }
             };
             let db_path = db.unwrap_or_else(|| base.join("memora.db"));
             let mut store = Store::open(&db_path)?;
+            let eff_repo = if no_repo {
+                None
+            } else {
+                repo.or_else(|| detect_git_context(&std::env::current_dir().unwrap_or_default()).map(|g| g.repo))
+            };
             let emb = if no_embed {
                 None
             } else {
@@ -186,10 +243,52 @@ fn main() -> Result<()> {
                     Err(err) => { eprintln!("[warn] saved without vectors ({err})"); None }
                 }
             };
-            let res = save_note(&mut store, &notes_dir, &content, title.as_deref(), &tags, Some(&source), emb.as_ref())?;
+            let res = save_note_with_repo(&mut store, &notes_dir, &content, title.as_deref(), &tags, Some(&source), eff_repo.as_deref(), emb.as_ref())?;
             println!("Saved {} ({} chunks, {} vecs)", res.rel_path, res.chunks, res.embedded);
         }
-        Commands::Recall { query, from_hook, budget, k, fast, hybrid: _, db, model_dir } => {
+        Commands::Handoff { action } => match action {
+            HandoffAction::Save { goal, next, decisions, blockers, source, repo, dir, db, no_embed, model_dir } => {
+                let notes_dir = match dir {
+                    Some(p) => p,
+                    None => { let d = base.join("notes"); fs::create_dir_all(&d)?; d }
+                };
+                let db_path = db.unwrap_or_else(|| base.join("memora.db"));
+                let mut store = Store::open(&db_path)?;
+                let emb = if no_embed {
+                    None
+                } else {
+                    match try_load_embedder(&base, model_dir, !offline_env_set()) {
+                        Ok(e) => Some(e),
+                        Err(err) => { eprintln!("[warn] handoff saved without vectors ({err})"); None }
+                    }
+                };
+                let cwd = std::env::current_dir().unwrap_or_default();
+                let res = save_handoff(&mut store, &notes_dir, &cwd, &HandoffInput {
+                    goal: &goal, next_step: &next, decisions: decisions.as_deref(),
+                    blockers: blockers.as_deref(), source: &source, repo_override: repo.as_deref(),
+                }, emb.as_ref())?;
+                println!("Saved handoff {} [{} | {} @ {}] ({} chunks, {} vecs)", res.rel_path, res.repo, res.branch, res.head, res.chunks, res.embedded);
+            }
+            HandoffAction::Show { repo, any, budget, db } => {
+                let db_path = db.unwrap_or_else(|| base.join("memora.db"));
+                if !db_path.exists() {
+                    println!("No handoffs recorded yet.");
+                    return Ok(());
+                }
+                let store = Store::open_readonly(&db_path)?;
+                let slug = if any {
+                    None
+                } else {
+                    repo.map(|r| repo_slug(&r))
+                        .or_else(|| detect_git_context(&std::env::current_dir().unwrap_or_default()).map(|g| g.repo_slug))
+                };
+                match store.latest_handoff_for_repo(slug.as_deref())? {
+                    Some((path, heading, content)) => print!("{}", format_handoff_show(&path, &heading, &content, budget)),
+                    None => println!("No handoff found{}.", slug.as_deref().map(|s| format!(" for repo '{s}'")).unwrap_or_default()),
+                }
+            }
+        },
+        Commands::Recall { query, from_hook, budget, k, fast, hybrid: _, repo, global, db, model_dir } => {
             let effective_query = if from_hook {
                 match read_hook_prompt() {
                     Some(q) => q,
@@ -202,11 +301,16 @@ fn main() -> Result<()> {
             if !db_path.exists() {
                 return Ok(());
             }
+            let eff_repo = if global {
+                None
+            } else {
+                repo.or_else(|| detect_git_context(&std::env::current_dir().unwrap_or_default()).map(|g| g.repo))
+            };
             let store = Store::open_readonly(&db_path)?;
             let emb = if fast { None } else { try_load_embedder(&base, model_dir, false).ok() };
             let mode_label = if emb.is_some() { "hybrid" } else { "fast" };
-            let hits = recall(&store, &effective_query, k, emb.as_ref())?;
-            let formatted = format_for_prompt(&hits, budget, mode_label);
+            let hits = recall_with_repo(&store, &effective_query, k, emb.as_ref(), eff_repo.as_deref())?;
+            let formatted = format_for_prompt_with_repo(&hits, budget, mode_label, eff_repo.as_deref());
             if !formatted.is_empty() {
                 print!("{formatted}");
             }
