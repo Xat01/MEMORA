@@ -164,7 +164,8 @@ mod tests {
         assert!(h1.rel_path != h2.rel_path && h2.rel_path.starts_with("captured/handoffs/memora/"));
         let latest = store.latest_handoff_for_repo(Some("memora")).unwrap().unwrap();
         assert_eq!(latest.0, h2.rel_path);
-        assert!(format_handoff_show(&latest.0, &latest.1, &latest.2, 400).contains("Second"));
+        let shown = format_handoff_show(&latest.0, &latest.1, &latest.2, 400);
+        assert!(shown.contains("Second") && shown.contains("Zero crates") && shown.contains("None") && shown.contains("Two"), "{shown}");
         assert_eq!(index_vault(&mut store, &vault, Some(&notes.join("captured")), false).unwrap().deleted, 0);
     }
 }
